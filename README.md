@@ -18,7 +18,7 @@
 
 ---
 
-> ### 本仓库是 本项目：`lxnan888/workbuddy2api-panel`
+> ### 本仓库是 本项目：`nannb666/workbuddy2api-panel`
 >
 > 相对上游 [linguo2625469/workbuddy2api-panel](https://github.com/linguo2625469/workbuddy2api-panel)
 > （作者已于 2026-10-21 停止维护）的差异，全部已在本仓库 CI 构建并验证：
