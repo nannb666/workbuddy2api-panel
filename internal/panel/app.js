@@ -427,6 +427,13 @@ const ACC_SORT_KEYS = {
 // 非法键回落默认顺序，避免「打开页面排序状态残留但表格没排」。
 accSort = normalizeAccSort(accSort);
 
+// 排序面板里的字段顺序 = 表格列顺序（移动端没有表头可点，全靠这个面板）。
+const ACC_SORT_FIELDS = [
+  ['name', '账号名'], ['credits', '积分'], ['ratio', '剩余%'],
+  ['success', '成功数'], ['priority', '优先级'], ['concurrency', '并发（当前在途）'],
+  ['requests', '请求次数'], ['tokens', '总 Token'], ['last_success', '最近成功'],
+];
+
 // 积分剩余比例（0~1）：企业版不限量（credits_total = -1）按 100% 算；
 // 没有总额的旧数据按 0（与「剩余额度未知」同口径，不会挤到最前面）。
 function accCreditRatio(s) {
@@ -666,26 +673,58 @@ function updateSortIndicators() {
     if (!ind) return;
     ind.textContent = th.dataset.sort === accSort.key ? (accSort.dir > 0 ? ' ▲' : ' ▼') : '';
   });
+  updateSortButtonLabel();
+  // 面板开着时同步刷新（别的设备改了排序，或刚点了表头）。
+  const veil = $('sortVeil');
+  if (veil && veil.classList.contains('on')) renderSortPanel();
+}
+
+// 按钮文案带上当前排序：排序·积分▼；没排序时就是「排序」。
+function updateSortButtonLabel() {
+  const b = $('btnSortOpen');
+  if (!b) return;
+  const hit = accSort.key ? ACC_SORT_FIELDS.find(f => f[0] === accSort.key) : null;
+  b.textContent = hit ? '排序·' + hit[1] + (accSort.dir > 0 ? '▲' : '▼') : '排序';
+}
+
+// 渲染排序面板：每行一个字段，右侧标出当前方向（— = 没按这列排）。
+function renderSortPanel() {
+  const box = $('sortList');
+  if (!box) return;
+  box.innerHTML = ACC_SORT_FIELDS.map(([key, label]) => {
+    const on = accSort.key === key;
+    const state = on ? (accSort.dir > 0 ? '▲ 升序' : '▼ 降序') : '—';
+    return '<div class="sort-row' + (on ? ' on' : '') + '" data-sort-key="' + key + '">' +
+      '<span class="sort-name">' + esc(label) + '</span>' +
+      '<span class="sort-state">' + state + '</span></div>';
+  }).join('');
+}
+
+// 排序变了统一走这里：缓存 + 防抖落库 + 重绘表格/表头/按钮/面板。
+function applySortChange(next) {
+  accSort = next;
+  writeAccSortCache(accSort);
+  scheduleAccSortSave();
+  updateSortIndicators();
+  if (overviewData) renderAccounts(overviewData.accounts || []);
 }
 document.addEventListener('click', ev => {
   const th = ev.target.closest('#view-accounts .acc th[data-sort]');
   if (!th) return;
   ev.preventDefault();
-  accSort = nextAccSort(accSort, th.dataset.sort);
-  writeAccSortCache(accSort);
-  scheduleAccSortSave();
-  updateSortIndicators();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-  if (overviewData) renderAccounts(overviewData.accounts || []);
+  applySortChange(nextAccSort(accSort, th.dataset.sort));
 });
-$('btnSortReset').onclick = () => {
-  accSort = { key: '', dir: 0 };
-  writeAccSortCache(accSort);
-  scheduleAccSortSave();
-  updateSortIndicators();
-  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-  if (overviewData) renderAccounts(overviewData.accounts || []);
-};
+/* 排序面板：移动端表头不可见，这里是唯一入口；桌面也能用，和表头点击共享状态。 */
+$('btnSortOpen').onclick = () => { renderSortPanel(); $('sortVeil').classList.add('on'); };
+$('sortDone').onclick = () => $('sortVeil').classList.remove('on');
+$('sortClear').onclick = () => applySortChange({ key: '', dir: 0 });
+$('sortVeil').addEventListener('click', ev => { if (ev.target === $('sortVeil')) $('sortVeil').classList.remove('on'); });
+$('sortList').addEventListener('click', ev => {
+  const row = ev.target.closest('.sort-row');
+  if (!row) return;
+  applySortChange(nextAccSort(accSort, row.dataset.sortKey));
+});
 
 // renderModelLocks 模型锁池：哪些模型不能用、锁了几个号、还要锁多久。
 // 后端 model_locks 已按「整池不可用 → 没号可用 → 部分限流」排好序，这里只做展示。
