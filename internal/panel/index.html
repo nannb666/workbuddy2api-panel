@@ -254,7 +254,13 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .realm-opt { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 .realm-opt input { accent-color: var(--accent); margin: 0; }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.usage-cell { min-width: 268px; }
+/* 账号表列数从 11 加到 13（剩余% / 请求次数 / Token）：横向内边距略收，
+   1920 宽窗口下操作列仍能完整显示，不用横向滚动。只作用于账号表本身。 */
+#accTable th, #accTable td { padding-left: 4px; padding-right: 4px; }
+/* 用量拆成两列后各占一半：请求次数(+延迟) / 总 Token(+速率)，合计宽度与原来相当。 */
+.usage-cell { min-width: 124px; }
+/* 剩余比例列：纯百分比，窄一点，避免把后续列挤到横向滚动外面。 */
+.ratio-cell { min-width: 56px; }
 .usage-line {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
   font: 600 11.5px/1.25 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -601,8 +607,10 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .exp-main.err { color: var(--bad); }
 
 /* ── 代理池 / 账号出口 / 内联改名 ─────────────────────────────────── */
-.proxy-cell { min-width: 132px; }
-.proxy-sel { max-width: 168px; }
+.proxy-cell { min-width: 176px; }
+/* 选项文案带协议与已用账号数（固定：德国 http(1)）：11.5px + 176px 宽才能在
+   13 列的账号表里把整串显示完整又不把表格撑出横向滚动。 */
+.proxy-sel { max-width: 176px; font-size: 11.5px; }
 .nm[data-uid] { cursor: text; }
 .nm[data-uid]:hover { color: var(--accent); }
 .nm-input {
@@ -737,14 +745,18 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
         </header>
         <div class="tbl-wrap">
-        <table class="acc">
+        <table class="acc" id="accTable">
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
             <th data-sort="name">账号 <span class="sort-ind"></span></th><th>出口</th><th>状态</th>
             <th data-sort="credits">积分 <span class="sort-ind"></span></th>
+            <th data-sort="ratio">剩余% <span class="sort-ind"></span></th>
             <th data-sort="success">成功 / 失败 <span class="sort-ind"></span></th>
-            <th data-sort="priority">优先级 <span class="sort-ind"></span></th><th>并发</th>
-            <th>用量</th><th data-sort="last_success">最近成功 <span class="sort-ind"></span></th><th class="c-acts"></th>
+            <th data-sort="priority">优先级 <span class="sort-ind"></span></th>
+            <th data-sort="concurrency">并发 <span class="sort-ind"></span></th>
+            <th data-sort="requests">请求次数 <span class="sort-ind"></span></th>
+            <th data-sort="tokens">Token <span class="sort-ind"></span></th>
+            <th data-sort="last_success">最近成功 <span class="sort-ind"></span></th><th class="c-acts"></th>
           </tr></thead>
           <tbody id="accBody"></tbody>
         </table>

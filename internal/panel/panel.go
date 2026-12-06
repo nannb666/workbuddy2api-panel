@@ -82,6 +82,24 @@ type Config struct {
 	AutoTasksEnabled func() bool
 }
 
+// AccountSort 账号池表头排序状态，与 config.json 的 panel.account_sort 同构。
+// Key 为空 = 后端默认顺序；Dir = -1 降序、1 升序。
+type AccountSort struct {
+	Key string `json:"key"`
+	Dir int    `json:"dir"`
+}
+
+// SetAccountSort 更新排序镜像（启动装配与 saveConfig 热应用各调用一次）。
+func (p *Panel) SetAccountSort(s AccountSort) { p.accountSort.Store(&s) }
+
+// AccountSort 读取当前排序（零值 = 默认顺序）。
+func (p *Panel) AccountSort() AccountSort {
+	if v := p.accountSort.Load(); v != nil {
+		return *v
+	}
+	return AccountSort{}
+}
+
 // Panel 管理面板 handler。挂载方式：外层 mux Handle("/panel/", panel)，
 // 本 mux 的 pattern 均带 /panel 前缀（外层不做前缀剥离）。
 type Panel struct {
@@ -108,6 +126,11 @@ type Panel struct {
 
 	// proxyAccountMu 串行化账号/realm 代理绑定的读-改-写。
 	proxyAccountMu sync.Mutex
+
+	// accountSort 账号池表头排序的进程内镜像（配置项 panel.account_sort）。
+	// overview 每 5 秒被所有打开的浏览器轮询，这里存内存副本，避免每轮重新解析
+	// config.json；写入统一走 SaveConfig → main 的 saveConfig 闭包回调 SetAccountSort。
+	accountSort atomic.Pointer[AccountSort]
 
 	// authDir 凭证目录（面板保存 auth_dir 后可热切换）。
 	authDir atomic.Pointer[string]
@@ -199,6 +222,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/mobile.js", p.mobileScript)
 	p.proxyRoutes()
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
+	p.mux.HandleFunc("PUT /panel/api/panel/account_sort", p.withAuth(p.accountSortHandler))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.withAuth(p.requestMetrics))
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.withAuth(p.requestLogs))
@@ -337,6 +361,9 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"tpm":        tpm,
 		"accounts":   p.cfg.Pool.List(),
 		"proxy_pool": p.proxySnapshot(),
+		// account_sort 账号池表头排序（全局）：前端每轮轮询据此对齐其他浏览器
+		// 刚改过的排序，配合本机 4 秒保护窗口，做到「跟随后端」又不抖动。
+		"account_sort": p.AccountSort(),
 		// model_locks 模型级限流全清单（哪些模型不能用、锁了几个号、还要锁多久）：
 		// 与 accounts 的账号池视图互补，前端「模型锁池」表直接渲染。无锁时为 null。
 		"model_locks": p.cfg.Pool.ModelLockView(),

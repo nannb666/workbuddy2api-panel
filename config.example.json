@@ -10,7 +10,11 @@
   },
   "panel": {
     "package_detail_limit": 5,
-    "model_locks_position": "bottom"
+    "model_locks_position": "bottom",
+    "account_sort": {
+      "key": "",
+      "dir": 0
+    }
   },
   "logging": {
     "request_archive_enabled": true,

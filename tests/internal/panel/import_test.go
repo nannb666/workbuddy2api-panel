@@ -22,7 +22,7 @@ const nestedSingle = `{
   "auth": {
     "accessToken": "at-u-nested",
     "domain": "www.codebuddy.cn",
-    "expiresAt": 1796115027,
+    "expiresAt": 4102444800,
     "realm": "cn",
     "refreshToken": "rt-u-nested"
   }
@@ -42,13 +42,13 @@ func TestParseImportFileShapes(t *testing.T) {
 		if e.auth.UID != "u-nested" || e.auth.Nickname != "嵌套号" || e.realm != "cn" {
 			t.Fatalf("entry=%+v realm=%s", e.auth, e.realm)
 		}
-		if e.auth.ExpiresAt != 1796115027 {
+		if e.auth.ExpiresAt != 4102444800 {
 			t.Fatalf("嵌套形 expiresAt 应保持秒: %d", e.auth.ExpiresAt)
 		}
 	})
 
 	t.Run("扁平 auth 对象", func(t *testing.T) {
-		raw := `{"accessToken":"at-flat","refreshToken":"rt-flat","expiresAt":1796115027,"uid":"u-flat","realm":"cn"}`
+		raw := `{"accessToken":"at-flat","refreshToken":"rt-flat","expiresAt":4102444800,"uid":"u-flat","realm":"cn"}`
 		entries, total, errs, err := parseImportFile([]byte(raw))
 		if err != nil || total != 1 || len(errs) != 0 || len(entries) != 1 {
 			t.Fatalf("err=%v total=%d errs=%v entries=%d", err, total, errs, len(entries))
@@ -205,6 +205,9 @@ func TestImportNestedArray(t *testing.T) {
 }
 
 // TestImportNestedGlobalRealm global 域导入落盘 realm=global。
+//
+// 夹具 expiresAt 用 2100-01-01（4102444800）：早先写死的 2026-12-01 会随时间过期，
+// 到期后 "time.Now().Unix() > a.ExpiresAt" 必挂，属于典型的日期定时炸弹。
 func TestImportNestedGlobalRealm(t *testing.T) {
 	e := upgNewEnv(t)
 	e.fake.register("u-global", 5)

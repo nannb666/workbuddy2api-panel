@@ -6,6 +6,7 @@
 package panel
 
 import (
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -54,4 +55,32 @@ func (p *Panel) saveConfig(w http.ResponseWriter, r *http.Request) {
 		"ok":               true,
 		"restart_required": restartRequired,
 	})
+}
+
+// accountSortHandler 保存账号池表头排序（全局配置 panel.account_sort）。
+//
+// 走与配置页同一条 SaveConfig 通道：只提交 panel.account_sort 这一小段，main 的
+// saveConfig 会与现有配置深合并、校验、落盘，再回调 SetAccountSort 更新内存镜像。
+// 键的合法性由 cmd/server 的 normalize 统一兜底（非法键 → 默认顺序），此处不复制白名单，
+// 避免两份白名单漂移。响应回显落盘后的真实值，前端据此纠正本地状态。
+func (p *Panel) accountSortHandler(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.SaveConfig == nil {
+		writeErr(w, http.StatusNotImplemented, "config api not available")
+		return
+	}
+	var in AccountSort
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "parse body: "+err.Error())
+		return
+	}
+	raw, err := json.Marshal(map[string]any{"panel": map[string]any{"account_sort": in}})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "marshal config: "+err.Error())
+		return
+	}
+	if _, err := p.cfg.SaveConfig(raw); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "account_sort": p.AccountSort()})
 }

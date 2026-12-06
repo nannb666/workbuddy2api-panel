@@ -54,6 +54,8 @@
 > | **taskjobs 持久化** | 账号后台任务写入 `task-jobs.json`，重启恢复 interrupted 作业；任务中心新增作业列表与启动接口，支持 202 + 轮询。 |
 > | **代理链式拨号修复** | 修复 HTTP(S) 池代理承载明文 HTTP 目标时 `DialContext` 绕过总代理链式拨号的问题。 |
 > | **编译恢复** | 补齐 `internal/server/continue.go`、`internal/upstream/output_budget.go` 等缺失依赖，修复半合并导致的编译失败。 |
+> | **账号池排序三态 + 落库** | 表头点击改为三态循环：降序 → 升序 → 取消（取消回后端默认顺序）。可排序列扩到 9 个：账号、积分、剩余%、成功数、优先级、当前在途并发、请求次数、总 Token、最近成功；其中「剩余%」为新增列（企业版不限量按 100%），「用量」拆成「请求次数（含延迟）」与「Token（含速率）」两列。排序状态存 `panel.account_sort`（写 config.json，所有浏览器共享，防抖 1 秒落盘），overview 每轮下发、多设备自动跟随；localStorage 只做首屏缓存与旧值一次性迁移。 |
+> | **出口下拉显示代理占用数** | 账号池「出口」下拉的固定代理选项补上已用账号数：`固定：德国 http(1)`，口径与代理池 `bound_count` 一致（只算账号级 fixed 绑定，realm 默认出口不计，0 也显示）；改完绑定立即本地重算，不用等下一轮轮询。realm 默认出口下拉不显示计数。 |
 > | **运维能力最终移除** | 本轮曾接线 budget / metrics / admin tasks / admin audit / alerting / watchdog，随后按要求整体删除前后端；余额趋势侧边栏、「版本与更新」卡片与 updater 一并移除。 |
 >
 > 镜像：`ghcr.io/nannb666/wb2api-panel:latest`（GitHub Actions 自动构建，多架构 amd64/arm64，公开可拉）。

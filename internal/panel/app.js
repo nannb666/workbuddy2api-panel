@@ -389,21 +389,125 @@ setTimeout(() => {
   const hash = (location.hash || '#accounts').slice(1);
   go(hash in TITLES ? hash : 'accounts');
   initModelLocksPosition(); // 全局配置：首次进页面就按设置摆放模型锁池卡片
+  initAccountSort();        // 全局配置：读取/迁移账号池排序（后端为准，localStorage 兜底）
 }, 0);
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
 let accFilter = 'healthy'; // 顶部状态筛选：total / healthy / cooling / disabled / paused
-let accSort = (() => { try { return JSON.parse(localStorage.getItem('wb2.accSort') || 'null') || { key: '', dir: 1 }; } catch (e) { return { key: '', dir: 1 }; } })();
+/* 账号池表头排序：以后端 config.json 的 panel.account_sort 为准（所有浏览器共享），
+   localStorage 只做首屏缓存 + 旧值迁移，避免刷新瞬间先闪一下默认顺序。
+   状态机是三态：key 相同点一次换方向，降序 → 升序 → 取消（取消回后端默认顺序）。 */
+let accSort = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem('wb2.accSort') || 'null');
+    // 这里不能调 normalizeAccSort：它依赖下面才初始化的 ACC_SORT_KEYS（会踩 TDZ）。
+    return { key: v && typeof v.key === 'string' ? v.key : '', dir: v && Number(v.dir) === 1 ? 1 : (v && v.key ? -1 : 0) };
+  } catch (e) { return { key: '', dir: 0 }; }
+})();
+// accSortReady 为 false 时（初始化还没读完后端配置）不采纳后端空值，
+// 否则 overview 先到一轮就会把 localStorage 里待迁移的旧排序清掉。
+let accSortReady = false;
+// accSortHoldUntil 本机刚点过表头的保护窗口：窗口内不用后端值覆盖，
+// 避免「点了表头 → 1 秒内存档还没写完 → 5 秒轮询把顺序弹回去」。
+let accSortHoldUntil = 0;
+let accSortSaveTimer = null;
 const ACC_SORT_KEYS = {
   name: s => (s.nickname || s.uid || '').toLowerCase(),
   credits: s => Number(s.credits || 0),
+  ratio: s => accCreditRatio(s),
   success: s => Number(s.success_count || 0),
   priority: s => Number(s.priority || 0),
+  concurrency: s => Number(s.concurrency || 0),
+  requests: s => Number((s.token_usage || {}).request_count || 0),
+  tokens: s => Number((s.token_usage || {}).total_tokens || 0),
   last_success: s => new Date(s.last_success || 0).getTime(),
 };
-// 旧版本可能把已删除的排序列（如 group）缓存在 localStorage；启动时校验一次，
-// 非法键回落到默认顺序，避免「打开页面排序状态残留但表格没排」。
-if (accSort.key && !ACC_SORT_KEYS[accSort.key]) accSort = { key: '', dir: 1 };
+
+// 旧版本可能把已删除的排序列（如 group）缓存在 localStorage：白名单就绪后统一校验一次，
+// 非法键回落默认顺序，避免「打开页面排序状态残留但表格没排」。
+accSort = normalizeAccSort(accSort);
+
+// 积分剩余比例（0~1）：企业版不限量（credits_total = -1）按 100% 算；
+// 没有总额的旧数据按 0（与「剩余额度未知」同口径，不会挤到最前面）。
+function accCreditRatio(s) {
+  const total = Number(s && s.credits_total);
+  if (total === -1) return 1;
+  if (!(total > 0)) return 0;
+  return Math.max(0, Math.min(1, Number(s.credits || 0) / total));
+}
+
+// 三态循环：第一次降序（大→小），第二次升序，第三次取消（key 置空 = 后端默认顺序）。
+function nextAccSort(cur, key) {
+  if (!cur || cur.key !== key) return { key: key, dir: -1 };
+  if (cur.dir === -1) return { key: key, dir: 1 };
+  return { key: '', dir: 0 };
+}
+
+// 排序值统一收口：未知列键（旧版本残留的 group 等）或非法方向一律回落默认顺序。
+function normalizeAccSort(v) {
+  const key = v && typeof v.key === 'string' ? v.key : '';
+  if (!key || !Object.prototype.hasOwnProperty.call(ACC_SORT_KEYS, key)) return { key: '', dir: 0 };
+  return { key: key, dir: Number(v.dir) === 1 ? 1 : -1 };
+}
+
+function writeAccSortCache(v) {
+  try { localStorage.setItem('wb2.accSort', JSON.stringify(v)); } catch (e) { /* 隐私模式下写不进去，不影响内存态 */ }
+}
+
+// 点表头后防抖 1 秒落库：连点三次只写一次 config.json。
+function scheduleAccSortSave() {
+  accSortHoldUntil = Date.now() + 4000;
+  if (accSortSaveTimer) clearTimeout(accSortSaveTimer);
+  accSortSaveTimer = setTimeout(() => { accSortSaveTimer = null; saveAccSort(accSort); }, 1000);
+}
+
+async function saveAccSort(v) {
+  try {
+    const d = await api('panel/account_sort', {
+      method: 'PUT',
+      body: JSON.stringify({ key: v.key || '', dir: v.dir || 0 }),
+    });
+    // 后端 normalize 会兜掉非法键：以它回显的值纠正本地状态（正常情况两者一致）。
+    const s = normalizeAccSort(d && d.account_sort);
+    if (s.key !== accSort.key || s.dir !== accSort.dir) {
+      accSort = s;
+      writeAccSortCache(s);
+      updateSortIndicators();
+      if (overviewData) renderAccounts(overviewData.accounts || []);
+    }
+  } catch (e) { toast('排序设置保存失败：' + e.message, 'err'); }
+}
+
+// 首次进页面读一次后端排序；后端为空而浏览器有旧值时，迁移一次到后端。
+async function initAccountSort() {
+  try {
+    const d = await api('config');
+    const remote = normalizeAccSort(d && d.config && d.config.panel && d.config.panel.account_sort);
+    const cached = normalizeAccSort(accSort);
+    if (remote.key || !cached.key) {
+      accSort = remote;
+      writeAccSortCache(remote);
+    } else {
+      accSort = cached;
+      saveAccSort(cached);
+    }
+  } catch (e) { /* 读不到配置就沿用缓存值，表格照常可用 */ }
+  accSortReady = true;
+  accSortHoldUntil = Date.now() + 4000;
+  updateSortIndicators();
+  if (overviewData) renderAccounts(overviewData.accounts || []);
+}
+
+// overview 每轮都带 account_sort：其他设备改过就跟上；本机刚点过的 4 秒内不覆盖。
+function syncAccSortFromServer(remote) {
+  const next = normalizeAccSort(remote);
+  if (!accSortReady && !next.key) return;
+  if (Date.now() < accSortHoldUntil) return;
+  if (next.key === accSort.key && next.dir === accSort.dir) return;
+  accSort = next;
+  writeAccSortCache(next);
+  updateSortIndicators();
+}
 
 function accCoolLeft(s) {
   const bl = new Date(s.breaker_until || 0) - Date.now();
@@ -440,7 +544,7 @@ function renderAccounts(list) {
   }
   let html;
   if (!rows.length) {
-    html = '<tr><td colspan="11"><div class="empty"><div class="big">' + (list && list.length ? '该筛选下没有账号' : '账号池是空的') + '</div>' + (list && list.length ? '点击顶部状态可切换筛选' : '点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号') + '</div></td></tr>';
+    html = '<tr><td colspan="13"><div class="empty"><div class="big">' + (list && list.length ? '该筛选下没有账号' : '账号池是空的') + '</div>' + (list && list.length ? '点击顶部状态可切换筛选' : '点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号') + '</div></td></tr>';
     if (tb.innerHTML !== html) tb.innerHTML = html;
     return;
   }
@@ -471,6 +575,13 @@ function renderAccounts(list) {
       : (s.credits_total > 0
         ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
         : Math.round((s.credits || 0) / maxCred * 100));
+    // 剩余比例列：严格按 剩余/总额 算（不复用上面那根「池内相对最高」的进度条口径）。
+    // 企业版不限量（credits_total = -1）显示「不限」，排序时按 100% 算。
+    const ratioPct = Math.round(accCreditRatio(s) * 100);
+    const ratioText = unlimited ? '不限' : (s.credits_total > 0 ? ratioPct + '%' : '—');
+    const ratioTip = unlimited ? '企业版不限量：排序时按 100% 算'
+      : (s.credits_total > 0 ? '剩余比例 = ' + s.credits + ' / ' + s.credits_total + ' = ' + ratioPct + '%'
+        : '上游没有下发总额度，无法计算比例（排序按 0 处理）');
     // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
     // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
     let credTip;
@@ -498,13 +609,16 @@ function renderAccounts(list) {
       '<td class="proxy-cell">' + accountProxyHTML(s.uid, s.realm) + '</td>' +
       '<td>' + tag + note + rateLimits + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
+      '<td class="num ratio-cell" title="' + esc(ratioTip) + '">' + ratioText + '</td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       '<td class="num pri' + ((s.priority || 0) > 0 ? ' hi' : '') + '" data-uid="' + esc(s.uid) + '" data-priority="' + (s.priority || 0) + '" title="点击修改优先级：数字越大越优先，0 = 默认；同优先级按快过期/成本/权重/顺序策略">' + (s.priority || 0) + '</td>' +
       '<td class="num conc" data-uid="' + esc(s.uid) + '" data-override="' + (s.concurrency_override || 0) + '" data-limit="' + (s.concurrency_limit || 0) + '" title="点击修改并发（当前/上限；0 = 按域默认）">' + (s.concurrency || 0) + ' / ' + (s.concurrency_limit || 0) + '</td>' +
-      '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+      '<td class="num usage-cell requests-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
         '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
-        '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
         '<span class="usage-item usage-latency"><b>' + latency + '</b></span>' +
+      '</span></td>' +
+      '<td class="num usage-cell tokens-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+        '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
         '<span class="usage-item usage-rate"><b>' + rate + '</b></span>' +
       '</span></td>' +
       '<td class="num" style="color:var(--ink-3)">' + ago(s.last_success) + '</td>' +
@@ -541,7 +655,8 @@ document.querySelectorAll('.stat[data-filter]').forEach(el => {
   });
 });
 
-/* 表头排序：点一下正向，再点一下逆向，状态缓存 localStorage。
+/* 表头排序：三态循环（降序 → 升序 → 取消）。状态以后端 panel.account_sort 为准，
+   本机 localStorage 只做首屏缓存；点完防抖 1 秒写回 config.json，所有浏览器共享。
    用 document 事件委托而不是给每个 th 单独绑定：页面/脚本热更新、表格局部重建后
    监听依然有效；点击前主动 blur 表格内焦点，避免 renderAccounts 的「焦点在表格内
    不重建」保护把排序重绘挡掉（这是「点了没反应」的另一个来源）。 */
@@ -556,17 +671,17 @@ document.addEventListener('click', ev => {
   const th = ev.target.closest('#view-accounts .acc th[data-sort]');
   if (!th) return;
   ev.preventDefault();
-  const key = th.dataset.sort;
-  if (accSort.key === key) accSort.dir = -accSort.dir;
-  else accSort = { key, dir: 1 };
-  localStorage.setItem('wb2.accSort', JSON.stringify(accSort));
+  accSort = nextAccSort(accSort, th.dataset.sort);
+  writeAccSortCache(accSort);
+  scheduleAccSortSave();
   updateSortIndicators();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   if (overviewData) renderAccounts(overviewData.accounts || []);
 });
 $('btnSortReset').onclick = () => {
-  accSort = { key: '', dir: 1 };
-  localStorage.setItem('wb2.accSort', JSON.stringify(accSort));
+  accSort = { key: '', dir: 0 };
+  writeAccSortCache(accSort);
+  scheduleAccSortSave();
   updateSortIndicators();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   if (overviewData) renderAccounts(overviewData.accounts || []);
@@ -637,6 +752,8 @@ async function loadOverview(quiet) {
     setText('accNote', d.concurrency_full ? d.concurrency_full + ' 个账号并发已满' : '');
     const up = Math.floor(d.uptime_sec);
     setText('subMeta', '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分');
+    // 排序以全局配置为准：其他设备/浏览器刚改过的值在这里对齐（本机刚点过的 4 秒内不覆盖）。
+    syncAccSortFromServer(d.account_sort);
     renderAccounts(d.accounts || []);
     updateStatActive();
     updateSortIndicators();
@@ -667,7 +784,31 @@ function proxyValueOf(b) {
   if (b.mode === 'direct') return 'direct';
   return 'fixed:' + (b.proxy_id || '');
 }
-function proxyOptionsHTML(binding, includeAll) {
+// 代理被多少个账号设成固定出口（只统计账号级 fixed 绑定；realm 默认出口不算）。
+// 口径与后端 proxypool.Snapshot 的 bound_count 一致，但这里优先按本地最新 bindings
+// 重算——刚改完出口的账号能立刻让所有下拉里的 (n) +1/-1，不用等下一轮 5 秒轮询。
+function proxyBoundCount(proxyID) {
+  const s = proxySnapshot();
+  if (!s || !s.bindings) return 0;
+  let n = 0;
+  for (const uid in s.bindings) {
+    const b = s.bindings[uid];
+    if (b && b.mode === 'fixed' && b.proxy_id === proxyID) n++;
+  }
+  return n;
+}
+
+// 固定代理选项文案：固定：德国 http(1)。没有协议就省略协议段，计数 0 也照常显示。
+function proxyOptionLabel(p, id, withCount) {
+  const name = p ? (p.name || p.url || '') : String(id || '').slice(0, 8);
+  const proto = p && p.protocol ? ' ' + p.protocol : '';
+  const count = withCount ? '(' + proxyBoundCount(p ? p.id : id) + ')' : '';
+  return '固定：' + name + proto + count;
+}
+
+// withCount=true 只给账号池的出口下拉用；realm 默认出口下拉不显示计数
+// （那里的数字是"多少账号绑了它"，对选默认出口没有参考价值，反而误读）。
+function proxyOptionsHTML(binding, includeAll, withCount) {
   const s = proxySnapshot();
   const proxies = (s && s.proxies) || [];
   const mode = binding ? binding.mode : 'random';
@@ -676,12 +817,12 @@ function proxyOptionsHTML(binding, includeAll) {
     '<option value="direct"' + (mode === 'direct' ? ' selected' : '') + '>直连</option>';
   if (mode === 'fixed') {
     const p = proxies.find(x => x.id === id);
-    html += '<option value="fixed:' + esc(id) + '" selected>固定：' + esc(p ? p.name : String(id).slice(0, 8)) + '</option>';
+    html += '<option value="fixed:' + esc(id) + '" selected>' + esc(proxyOptionLabel(p, id, withCount)) + '</option>';
   }
   if (includeAll) {
     for (const p of proxies) {
       if (mode === 'fixed' && p.id === id) continue;
-      html += '<option value="fixed:' + esc(p.id) + '">固定：' + esc(p.name || p.url) + '</option>';
+      html += '<option value="fixed:' + esc(p.id) + '">' + esc(proxyOptionLabel(p, p.id, withCount)) + '</option>';
     }
   }
   return html;
@@ -689,13 +830,13 @@ function proxyOptionsHTML(binding, includeAll) {
 function accountProxyHTML(uid, realm) {
   const b = proxyBindingOf(uid);
   // 固定代理选项常显（不再等 focus 才填充），data-populated 防止 focusin 再重建。
-  return '<select class="proxy-sel" data-proxy-uid="' + esc(uid) + '" data-populated="1" title="账号出口：随机 / 直连 / 固定代理">' +
-    proxyOptionsHTML(b, true) + '</select>';
+  return '<select class="proxy-sel" data-proxy-uid="' + esc(uid) + '" data-populated="1" title="账号出口：随机 / 直连 / 固定代理（括号内 = 已用该出口的账号数）">' +
+    proxyOptionsHTML(b, true, true) + '</select>';
 }
 function populateProxySelect(sel) {
   if (!sel || sel.dataset.populated === '1') return;
   const b = bindingFromValue(sel.value);
-  sel.innerHTML = proxyOptionsHTML(b, true);
+  sel.innerHTML = proxyOptionsHTML(b, true, true);
   sel.dataset.populated = '1';
 }
 async function saveProxyBinding(sel) {
@@ -709,6 +850,10 @@ async function saveProxyBinding(sel) {
         s.bindings = s.bindings || {};
         if (b.mode === 'random') delete s.bindings[uid]; else s.bindings[uid] = b;
       }
+      // 绑定变了：所有账号下拉里的 (n) 立即按新 bindings 重算。先 blur 掉当前
+      // select，否则 renderAccounts 会因「焦点在表格内」直接返回，数字要等 5 秒轮询。
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      if (overviewData) renderAccounts(overviewData.accounts || []);
       toast('账号出口已更新', 'ok');
     } else if (sel.dataset.proxyRealm) {
       const realm = sel.dataset.proxyRealm;

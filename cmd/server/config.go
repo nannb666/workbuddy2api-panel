@@ -16,6 +16,18 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 )
 
+// AccountSort 账号池表头排序状态。
+//
+// 键白名单与 internal/panel/app.js 的 ACC_SORT_KEYS 一一对应（跨语言常量，
+// 改一处必须改另一处）：name 账号名 / credits 积分 / ratio 剩余比例 /
+// success 成功数 / priority 优先级 / concurrency 当前在途并发 /
+// requests 请求次数 / tokens 总 Token / last_success 最近成功时间。
+// 非法键在 normalize 阶段归零（= 默认顺序），避免旧版本残留键把表格排坏。
+type AccountSort struct {
+	Key string `json:"key"`
+	Dir int    `json:"dir"`
+}
+
 // Config 顶层配置。
 type Config struct {
 	Listen    string `json:"listen"`     // ":7863"
@@ -33,6 +45,10 @@ type Config struct {
 		// "bottom"（默认）= 原位置（账号池表格下方）；"after_expiry" = 紧跟积分到期提醒卡片。
 		// 全局生效（所有浏览器一致），面板保存后前端即时移动 DOM，无需重启。
 		ModelLocksPosition string `json:"model_locks_position"`
+		// AccountSort 账号池表头排序状态（全局，所有浏览器一致）：
+		// Key 为空 = 后端默认顺序；Dir = -1 降序、1 升序。
+		// 面板点表头时防抖 1 秒写回本文件，刷新页面/重启进程都保持。
+		AccountSort AccountSort `json:"account_sort"`
 	} `json:"panel"`
 
 	Logging struct {
@@ -555,6 +571,17 @@ func (c *Config) normalize() error {
 	// 模型锁池位置：只认两个枚举，其余（含老配置缺字段的空串）一律回落默认 bottom。
 	if c.Panel.ModelLocksPosition != "after_expiry" {
 		c.Panel.ModelLocksPosition = "bottom"
+	}
+	// 账号池排序：键必须是面板支持的列（老配置缺字段 = 空串 = 默认顺序），
+	// 键为空或非法一律清零；Dir 只认 -1/1，其余按降序（三态循环第一次点击的方向）。
+	switch c.Panel.AccountSort.Key {
+	case "name", "credits", "ratio", "success", "priority",
+		"concurrency", "requests", "tokens", "last_success":
+		if c.Panel.AccountSort.Dir != 1 {
+			c.Panel.AccountSort.Dir = -1
+		}
+	default:
+		c.Panel.AccountSort = AccountSort{}
 	}
 	if c.Logging.RequestRetentionDays <= 0 {
 		c.Logging.RequestRetentionDays = 7

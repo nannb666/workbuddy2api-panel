@@ -117,7 +117,8 @@
   .acc .acts { grid-column: 1 / -1; display: flex; gap: 5px; }
   .acc .acts button { flex: 1 1 0; min-width: 0; padding: 5px 2px; font-size: 11.5px; white-space: nowrap; border-radius: 8px; }
 
-  /* 账号卡（11 列）：① 标题/ID + 状态 ② 积分细条+积分+成功失败+优先级/并发 ③ 用量标签+最近成功 ④ 按钮 */
+  /* 账号卡（13 列）：① 标题/ID + 出口 ② 积分 + 剩余% + 状态 ③ 成功失败 + 优先级 + 并发
+     ④ 请求次数 + Token ⑤ 最近成功 ⑥ 按钮。加列/调列序时必须同步改这里的 nth-child。 */
   #accBody tr > .who { grid-column: 1 / 9; }
   #accBody tr > .proxy-cell { grid-column: 9 / 13; flex-direction: column; align-items: flex-end; gap: 1px; }
   #accBody tr > .proxy-cell::before { content: none; }
@@ -125,11 +126,11 @@
   #accBody tr > .cred { grid-column: 1 / 7; gap: 5px; }
   #accBody tr > .cred .n { font-size: 10.5px; }
   #accBody tr > td:nth-child(4) { grid-column: 7 / 10; }   /* 状态 */
-  #accBody tr > td:nth-child(6) { grid-column: 10 / 13; }  /* 成功/失败 */
-  #accBody tr > .pri, #accBody tr > .conc { grid-column: span 3; }
-  #accBody tr > td:nth-child(10) { grid-column: 1 / 4; order: 1; } /* 最近成功 */
-  #accBody tr > .usage-cell { grid-column: 4 / 13; order: 2; }
-  #accBody tr > .acts { order: 3; }
+  #accBody tr > td:nth-child(6) { grid-column: 10 / 13; }  /* 剩余% */
+  #accBody tr > td:nth-child(7) { grid-column: span 4; }   /* 成功/失败 */
+  #accBody tr > .pri, #accBody tr > .conc { grid-column: span 4; }
+  #accBody tr > .usage-cell { grid-column: span 6; }        /* 请求次数 / Token 各半行 */
+  #accBody tr > td:nth-child(12) { grid-column: span 6; }  /* 最近成功 */
 
   /* 模型锁池（v1.12.0 新增，8 列）：模型 / 域 / 状态 / 可选·总数 / 锁定账号 / 最早解锁 / 全池解锁 / 原因 */
   #mlBody tr > td:nth-child(1) { grid-column: 1 / 9; }

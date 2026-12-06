@@ -35,7 +35,7 @@ import (
 )
 
 // appVersion 网关版本（本项目 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.13.0-panel"
+const appVersion = "1.13.1-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -391,6 +391,9 @@ func main() {
 		CreditHistory: creditHist,
 		Balance:       bal,
 	})
+	// 账号池排序的进程内镜像：overview 每 5 秒轮询直接读它，不必反复解析配置文件。
+	// 之后任何一次 SaveConfig（配置页或排序接口）都会在 saveConfig 里重新回调更新。
+	pn.SetAccountSort(panel.AccountSort{Key: cfg.Panel.AccountSort.Key, Dir: cfg.Panel.AccountSort.Dir})
 	// 成长任务队列每日自动执行（与「执行全部待办」同管线）：Sequential 族零点解锁后
 	// 无需手动扫描；hook 返回即启动（异步执行），已在跑时内部跳过。
 	sch.SetGrowthHook(pn.RunGrowthQueueOnce)
@@ -554,6 +557,12 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	newCfg, err := ParseConfig(mergedJSON(merged))
 	if err != nil {
 		return nil, err
+	}
+
+	// 校验后的账号池排序同步到面板内存镜像：overview 下一轮轮询即可读到新值，
+	// 前端据此让其他打开的浏览器跟随。pn 为 nil 是测试里的裸调用路径，跳过。
+	if pn != nil {
+		pn.SetAccountSort(panel.AccountSort{Key: newCfg.Panel.AccountSort.Key, Dir: newCfg.Panel.AccountSort.Dir})
 	}
 
 	// 3) 落盘（原子替换）。
