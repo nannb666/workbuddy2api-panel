@@ -27,6 +27,9 @@ import (
 // 断言表格行输出的测试（logging_test.go 中的 ChatLogs/LogChatRow 系列）用 withChatLog 临时开启。
 func TestMain(m *testing.M) {
 	chatLogEnabled = false
+	// 单测的假上游不提供 /models：关掉目录校验，避免每次 chat 多打一次探测、
+	// 污染各用例的上游调用计数。目录校验自身由 model_known_test.go 打开验证。
+	modelCatalogCheckDisabled = true
 	os.Exit(m.Run())
 }
 

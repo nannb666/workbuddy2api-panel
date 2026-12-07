@@ -708,6 +708,59 @@ func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
 // 实时拉取 = 每次 2 个上游探测，客户端周期性刷新模型列表会持续打上游；上游故障时
 // 无冷却窗口，客户端重试即放大请求量——负缓存正是为此设计（见 handler_test 吸收
 // 上游 9832283 的注释）；且 cachedModelsSnapshot（gateway_hint 判定）依赖缓存写入。
+// modelCatalogCheckDisabled 仅测试用：单测的假上游不提供 /models，目录校验会多打
+// 一次上游并污染调用计数，因此 server 包 TestMain 统一置 true；专项测试自行打开。
+var modelCatalogCheckDisabled bool
+
+// modelKnown 判断请求的模型是否在对外模型目录里。
+// realm 是解析后的实际路由域；crossRealm=true（裸名 + 跨域回退）时两域任一命中即可。
+// 目录为空（上游探测失败/负缓存中）时返回 true：无法判定就交回旧路径，避免误杀。
+func (h *Handler) modelKnown(realm, model string, crossRealm bool) bool {
+	if modelCatalogCheckDisabled {
+		return true
+	}
+	if model == "" {
+		return true
+	}
+	inRealm := func(r string) (known bool, ok bool) {
+		if r == "global" {
+			ids, _ := h.fetchGlobalModels()
+			if len(ids) == 0 {
+				return false, false
+			}
+			for _, id := range ids {
+				if id == model {
+					return true, true
+				}
+			}
+			return false, true
+		}
+		infos := h.fetchDynamicModels()
+		if len(infos) == 0 {
+			return false, false
+		}
+		for _, mi := range infos {
+			if mi.ID == model {
+				return true, true
+			}
+		}
+		return false, true
+	}
+	if known, ok := inRealm(realm); !ok || known {
+		return true
+	}
+	if crossRealm {
+		other := "global"
+		if realm == "global" {
+			other = "cn"
+		}
+		if known, ok := inRealm(other); !ok || known {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	dynamicModelsCache.RLock()
 	if len(dynamicModelsCache.ids) > 0 && time.Since(dynamicModelsCache.fetched) < dynamicModelsTTL {
@@ -834,6 +887,27 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable",
 			"model is hidden by gateway configuration, try another model", "")
 		st.status = http.StatusBadRequest
+		st.outcome = reqlog.OutcomeHTTPError
+		return
+	}
+
+	// 模型目录校验：请求的模型不在 /v1/models 暴露的名单里时，直接 404 model_not_found，
+	// 不再逐个号去试。上游对未知模型一律回 11102，逐号试只会写模型级负缓存、锁住
+	// 一批账号，还会把拼错的模型名（如 DeepSeekv4.1Flask）显示在「模型锁池」里。
+	// 目录拉取失败（空列表）时放行，保持旧行为——宁可让上游判定，也不误杀合法模型。
+	if !h.modelKnown(realm, bareModel, crossRealm) {
+		// 对齐 OpenAI / sub2api 口径：404 + invalid_request_error + code=model_not_found，
+		// param 指明是 model 字段；不重试、不消耗账号、不写模型锁。
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error": map[string]any{
+				"message":      "model not found: " + bareModel,
+				"type":         "invalid_request_error",
+				"param":        "model",
+				"code":         "model_not_found",
+				"gateway_hint": "check /v1/models for the available model ids",
+			},
+		})
+		st.status = http.StatusNotFound
 		st.outcome = reqlog.OutcomeHTTPError
 		return
 	}
