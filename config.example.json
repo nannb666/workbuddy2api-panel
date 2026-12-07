@@ -107,7 +107,10 @@
     "degrade_cooldown_max": "2h",
     "idle_weight_per_hour": 0.5,
     "idle_weight_max": 5.0,
-    "prefer_expiring": true,
+    "prefer": {
+      "key": "expiring",
+      "dir": -1
+    },
     "expiring_soon": "168h",
     "cost_explore_interval": "30m",
     "credit_floor": 100,

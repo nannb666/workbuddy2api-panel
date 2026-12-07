@@ -93,7 +93,7 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 	out := make([]string, 0, len(uids))
 	for _, uid := range uids {
 		slots := 1
-		if p.preferExpiring {
+		if p.preferKey == "expiring" {
 			if e := p.byUID[uid]; expiringNow(e, now) {
 				slots = expiringVirtualSlots
 			}
@@ -193,7 +193,7 @@ func (p *Pool) WeightedAvailableUIDsForModelPriority(model, preferredRealm strin
 	out := make([]string, 0, len(cands))
 	for _, e := range cands {
 		slots := 1
-		if p.preferExpiring && expiringNow(e, now) {
+		if p.preferKey == "expiring" && expiringNow(e, now) {
 			slots = expiringVirtualSlots
 		}
 		for i := 0; i < slots; i++ {

@@ -376,7 +376,7 @@ function go(v) {
   // 到期提醒卡片：默认可见，进页面即用 overview 快照渲染（零上游请求，随首页统计
   // 每轮刷新）。不再「打开账号池就打上游」——逐账号实时查在账号多时会卡死面板。
   // 完整逐包明细由卡片上的「检查」按钮显式触发（loadPackages/loadExpiry）。
-  if (v === 'taskscenter') { reattachQueueView(); loadTaskJobs(); }
+  if (v === 'taskscenter') { reattachQueueView(); loadTaskJobs(); loadTaskQueues(); }
 }
 document.querySelectorAll('.nav a').forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.view); history.replaceState(null, '', '#' + a.dataset.view); });
 /* 首次进入延到本轮脚本求值之后再 go()。
@@ -450,10 +450,11 @@ function nextAccSort(cur, key) {
   return { key: '', dir: 0 };
 }
 
-// 排序值统一收口：未知列键（旧版本残留的 group 等）或非法方向一律回落默认顺序。
+// 排序值统一收口：未知列键（旧版本残留的 group 等）或非法方向一律回落「积分降序」。
+// 空键不再表示"不排序"——默认就是积分降序（与后端 normalize 同口径）。
 function normalizeAccSort(v) {
   const key = v && typeof v.key === 'string' ? v.key : '';
-  if (!key || !Object.prototype.hasOwnProperty.call(ACC_SORT_KEYS, key)) return { key: '', dir: 0 };
+  if (!key || !Object.prototype.hasOwnProperty.call(ACC_SORT_KEYS, key)) return { key: 'credits', dir: -1 };
   return { key: key, dir: Number(v.dir) === 1 ? 1 : -1 };
 }
 
@@ -702,7 +703,7 @@ function renderSortPanel() {
 
 // 排序变了统一走这里：缓存 + 防抖落库 + 重绘表格/表头/按钮/面板。
 function applySortChange(next) {
-  accSort = next;
+  accSort = normalizeAccSort(next);
   writeAccSortCache(accSort);
   scheduleAccSortSave();
   updateSortIndicators();
@@ -1884,7 +1885,7 @@ const CFG_MAP = {
   models_bare_ids: ['models', 'bare_ids'],
   preferred_realm: ['pool', 'preferred_realm'],
   cross_domain_fallback: ['pool', 'cross_domain_fallback'],
-  prefer_expiring: ['pool', 'prefer_expiring'], expiring_soon: ['pool', 'expiring_soon'],
+  prefer_key: ['pool', 'prefer', 'key'], prefer_dir: ['pool', 'prefer', 'dir'], expiring_soon: ['pool', 'expiring_soon'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
@@ -1970,7 +1971,8 @@ function collectConfig() {
     else {
       const raw = el.value.trim();
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
-      if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
+      if (name === 'prefer_dir') v = Number(raw);      // 下拉框给的是字符串，后端要 int
+      else if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
       else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
       else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
       else v = raw;
@@ -2434,8 +2436,41 @@ function openTasks(uid) {
   $('taskVeil').classList.add('on');
   $('btnTaskReload').hidden = false;
   loadTasks();
+  loadTaskQueue();
+  startTqPoll(); // 队列进度 2.5 秒刷新
 }
-function closeTasks() { $('taskVeil').classList.remove('on'); taskUID = null; }
+function closeTasks() { $('taskVeil').classList.remove('on'); taskUID = null; stopTqPoll(); }
+
+/* ── 本号任务队列 ───────────────────────────────────────────────── */
+let tqTimer = null;
+const TQ_TAG = {
+  pending: ['mute', '排队'], running: ['warn', '执行中'],
+  done: ['ok', '完成'], error: ['bad', '失败'], skipped: ['mute', '跳过'],
+};
+function renderTaskQueue(v) {
+  const box = $('taskQueueBox'), list = $('taskQueueList'), note = $('taskQueueNote');
+  if (!box || !list) return;
+  const items = (v && v.items) || [];
+  if (!items.length) { box.hidden = true; return; }
+  box.hidden = false;
+  if (note) note.textContent = v.running ? '执行中（账号内串行）' : '空闲';
+  list.innerHTML = items.slice(-8).map(it => {
+    const st = TQ_TAG[it.status] || ['mute', it.status || '—'];
+    return '<div class="tq-item">' +
+      '<span class="tag ' + st[0] + '">' + st[1] + '</span>' +
+      '<span class="tq-name">' + esc(it.label) + '</span>' +
+      '<span class="tq-msg">' + esc(it.message || '') + '</span></div>';
+  }).join('');
+}
+async function loadTaskQueue() {
+  if (!taskUID) return;
+  try {
+    const d = await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/queue');
+    renderTaskQueue(d.queue);
+  } catch (e) { /* 队列读失败不影响任务列表 */ }
+}
+function startTqPoll() { stopTqPoll(); tqTimer = setInterval(loadTaskQueue, 2500); }
+function stopTqPoll() { if (tqTimer) { clearInterval(tqTimer); tqTimer = null; } }
 $('btnCloseTask').onclick = closeTasks;
 $('btnTaskReload').onclick = loadTasks;
 
@@ -2488,21 +2523,27 @@ $('btnTaskAcceptAll').onclick = async () => {
   finally { btn.disabled = false; btn.textContent = '全部接受'; loadTasks(); }
 };
 
-// 一键完成全部可自动任务（耗时较长：含真实对话，逐项回读验证）。
+// 一键做全部：只入队，不阻塞弹窗；后端按账号串行执行。
 $('btnTaskAutoAll').onclick = async () => {
   if (!taskUID) return;
   const btn = $('btnTaskAutoAll');
-  if (!confirm('将依次执行：补报对话事件、领取 Buddy、glm-5.2 对话、尝试上报。\n过程约 1-2 分钟（含真实对话），确认继续？')) return;
-  btn.disabled = true; btn.textContent = '执行中…';
+  btn.disabled = true;
   try {
-    const r = await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/auto_all', { method: 'POST' });
-    const okN = (r.results || []).filter(x => x.status === 'done').length;
-    const skipN = (r.results || []).filter(x => x.status === 'skipped').length;
-    const errN = (r.results || []).filter(x => x.status === 'error').length;
-    toast(`执行完成：成功 ${okN} 项，跳过 ${skipN} 项${errN ? '，失败 ' + errN + ' 项' : ''}`, errN ? 'err' : 'ok');
-    console.log('auto_all results:', r.results);
+    const r = await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/queue', {
+      method: 'POST', body: JSON.stringify({ kind: 'all' }),
+    });
+    toast(r.position ? '已排队（前面还有 ' + r.position + ' 项）' : '已加入队列', 'ok');
+    renderTaskQueue(r.queue);
   } catch (e) { toast(e.message, 'err'); }
-  finally { btn.disabled = false; btn.textContent = '一键完成可自动任务'; loadTasks(); }
+  finally { btn.disabled = false; }
+};
+$('btnTaskQueueClear').onclick = async () => {
+  if (!taskUID) return;
+  try {
+    await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/queue', { method: 'DELETE' });
+    loadTaskQueue();
+    toast('已清空排队项', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
 };
 
 async function loadTasks() {
@@ -2565,23 +2606,12 @@ $('taskBody').addEventListener('click', async ev => {
   b.disabled = true;
   try {
     if (kind === 'auto') {
-      // 一键完成：后端执行动作 → 回读进度 → 汇报（耗时可到分钟级，含真实对话）
-      b.textContent = '执行中…';
-      const r = await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/auto', {
-        method: 'POST', body: JSON.stringify({ task_code: code })
+      // 单项也入队：账号内串行，不会和其它任务抢锁。
+      const r = await api('accounts/' + encodeURIComponent(taskUID) + '/tasks/queue', {
+        method: 'POST', body: JSON.stringify({ kind: 'task', code: code }),
       });
-      if (r.skipped) {
-        toast(r.message || '已跳过', 'ok');
-      } else {
-        const advanced = r.progress_before !== r.progress_after;
-        let msg = r.message || '已执行';
-        if (r.progress_after) msg += `（进度 ${r.progress_before} → ${r.progress_after}）`;
-        if (r.claimed) msg += '，奖励已自动到账';
-        else if (r.claimable) msg += r.claim_error ? '，可点「领取」重试' : '';
-        else if (r.attempt && !advanced) msg += '；进度未动，该任务可能需要官方客户端';
-        toast(msg, (r.claimed || advanced) ? 'ok' : 'err');
-      }
-      loadOverview(true);
+      toast(r.position ? '已排队（前面还有 ' + r.position + ' 项）' : '已加入队列', 'ok');
+      renderTaskQueue(r.queue);
     } else {
       const path = 'accounts/' + encodeURIComponent(taskUID) + '/tasks/' + (kind === 'claim' ? 'claim' : 'accept');
       const body = kind === 'claim' ? { task_code: code } : { task_codes: [code] };
@@ -2863,20 +2893,56 @@ $('btnScanAll').onclick = async () => {
   } catch (e) { toast(e.message, 'err'); }
   finally { b.disabled = false; b.textContent = '扫描待办'; }
 };
+// 执行全部待办 = 给每个账号的任务队列各塞一个"全部"，账号内串行、账号间按并发跑。
 $('btnRunQueue').onclick = async () => {
-  const conc = Number($('qcConc').value) || 1;
-  if (!confirm('扫描全部账号待办并排队执行（账号并发 ' + conc + '，账号内串行）。\n含真实对话的任务耗时较长，确认继续？')) return;
   const b = $('btnRunQueue');
-  b.disabled = true; b.textContent = '启动中…';
+  b.disabled = true; b.textContent = '入队中…';
   try {
-    const r = await api('tasks/run_queue', { method: 'POST', body: JSON.stringify({ concurrency: conc }) });
-    if (!r.started) { toast(r.message || '没有待办任务', 'ok'); return; }
-    lastQueueSeq = r.seq || 0;
-    toast('队列已启动：' + r.total + ' 项（并发 ' + conc + '）', 'ok');
-    startQueuePolling();
+    const r = await api('tasks/queues/enqueue_all', { method: 'POST', body: '{}' });
+    toast('已入队 ' + (r.queued || 0) + ' 个账号' + (r.skipped ? '，跳过 ' + r.skipped + ' 个' : ''), 'ok');
+    loadTaskQueues();
   } catch (e) { toast(e.message, 'err'); }
   finally { b.disabled = false; b.textContent = '执行全部待办'; }
 };
+
+/* ── 账号任务队列（任务中心汇总） ─────────────────────────────── */
+async function loadTaskQueues() {
+  const tb = $('tqBody'), note = $('tqNote');
+  if (!tb) return;
+  try {
+    const d = await api('tasks/queues');
+    if ($('tqConc') && d.concurrency) $('tqConc').value = String(d.concurrency);
+    if (note) note.textContent = '并发 ' + (d.active || 0) + ' / ' + (d.concurrency || 0);
+    const qs = d.queues || [];
+    if (!qs.length) {
+      tb.innerHTML = '<tr><td colspan="5"><div class="empty">还没有排队任务。去账号池点「任务」→「一键做全部（排队）」，或点上面的「执行全部待办」。</div></td></tr>';
+      return;
+    }
+    tb.innerHTML = qs.map(q => {
+      const last = (q.items && q.items.length) ? q.items[q.items.length - 1] : null;
+      const st = q.running ? ['warn', '执行中'] : (q.pending ? ['mute', '排队中'] : ['ok', '空闲']);
+      const lastTxt = last ? ((TQ_TAG[last.status] || ['mute', last.status])[1] + ' · ' + last.label + (last.message ? '：' + last.message : '')) : '—';
+      return '<tr><td class="who"><div class="nm">' + esc(q.nickname || String(q.uid).slice(0, 8)) + '</div><div class="id">' + esc(String(q.uid).slice(0, 16)) + '</div></td>' +
+        '<td><span class="tag ' + st[0] + '">' + st[1] + '</span></td>' +
+        '<td class="num">' + (q.pending || 0) + '</td>' +
+        '<td>' + esc(lastTxt) + '</td>' +
+        '<td class="num" style="color:var(--ink-3)">' + ago(q.updated_at) + '</td></tr>';
+    }).join('');
+  } catch (e) {
+    tb.innerHTML = '<tr><td colspan="5"><div class="state err">' + esc(e.message) + '</div></td></tr>';
+  }
+}
+if ($('btnTqReload')) $('btnTqReload').onclick = loadTaskQueues;
+if ($('tqConc')) $('tqConc').onchange = async () => {
+  const n = Number($('tqConc').value) || 3;
+  try {
+    await api('tasks/queues/concurrency', { method: 'POST', body: JSON.stringify({ concurrency: n }) });
+    toast('账号并发已改为 ' + n, 'ok');
+    loadTaskQueues();
+  } catch (e) { toast(e.message, 'err'); }
+};
+// 任务中心可见时 3 秒刷一次队列汇总
+setInterval(() => { if (view === 'taskscenter' && !document.getElementById('view-taskscenter').hidden) loadTaskQueues(); }, 3000);
 // 扫描结果 → 分组条目（无执行状态）
 function groupItems(d) {
   const groups = [];

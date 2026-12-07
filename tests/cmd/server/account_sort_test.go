@@ -13,14 +13,14 @@ func TestAccountSortConfig(t *testing.T) {
 		wantKey  string
 		wantDir  int
 	}{
-		{"缺字段默认关闭", `{}`, "", 0},
-		{"显式默认", `{"panel":{"account_sort":{"key":"","dir":0}}}`, "", 0},
-		{"键为空方向归零", `{"panel":{"account_sort":{"key":"","dir":1}}}`, "", 0},
+		{"缺字段默认积分降序", `{}`, "credits", -1},
+		{"显式空键回落积分降序", `{"panel":{"account_sort":{"key":"","dir":0}}}`, "credits", -1},
+		{"空键方向也回落", `{"panel":{"account_sort":{"key":"","dir":1}}}`, "credits", -1},
 		{"按积分降序", `{"panel":{"account_sort":{"key":"credits","dir":-1}}}`, "credits", -1},
 		{"按请求次数升序", `{"panel":{"account_sort":{"key":"requests","dir":1}}}`, "requests", 1},
 		{"按剩余比例降序", `{"panel":{"account_sort":{"key":"ratio","dir":-1}}}`, "ratio", -1},
 		{"按当前并发降序", `{"panel":{"account_sort":{"key":"concurrency","dir":-1}}}`, "concurrency", -1},
-		{"非法键回落", `{"panel":{"account_sort":{"key":"group","dir":-1}}}`, "", 0},
+		{"非法键回落", `{"panel":{"account_sort":{"key":"group","dir":-1}}}`, "credits", -1},
 		{"非法方向按降序", `{"panel":{"account_sort":{"key":"tokens","dir":7}}}`, "tokens", -1},
 		{"方向为零按降序", `{"panel":{"account_sort":{"key":"last_success","dir":0}}}`, "last_success", -1},
 	}

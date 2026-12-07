@@ -154,8 +154,8 @@ func TestNewPoolConfigDefaults(t *testing.T) {
 	if c.Pool.IdleWeightPerHour != 0.5 || c.Pool.IdleWeightMax != 5.0 {
 		t.Errorf("idle weights=%v/%v", c.Pool.IdleWeightPerHour, c.Pool.IdleWeightMax)
 	}
-	if !c.Pool.PreferExpiring || c.ExpiringSoonDur != 7*24*time.Hour {
-		t.Errorf("expiring defaults: enabled=%v window=%v", c.Pool.PreferExpiring, c.ExpiringSoonDur)
+	if c.Pool.Prefer == nil || c.Pool.Prefer.Key != "expiring" || c.Pool.Prefer.Dir != -1 || c.ExpiringSoonDur != 7*24*time.Hour {
+		t.Errorf("expiring defaults: prefer=%+v window=%v", c.Pool.Prefer, c.ExpiringSoonDur)
 	}
 	if c.SoftRateMaxDur.Hours() != 2 {
 		t.Errorf("soft_rate_max=%v want 2h", c.SoftRateMaxDur)
@@ -184,7 +184,7 @@ func TestPoolConfigParsedFromFile(t *testing.T) {
 			"breaker_cooldown_max":"2h",
 			"idle_weight_per_hour":0.7,
 			"idle_weight_max":8.0,
-			"prefer_expiring":false,
+			"prefer":{"key":"","dir":0},
 			"expiring_soon":"72h"
 		},
 		"session_sticky":{"enabled":false,"ttl":"1h","gc_interval":"2m"}
@@ -205,8 +205,8 @@ func TestPoolConfigParsedFromFile(t *testing.T) {
 	if c.Pool.IdleWeightPerHour != 0.7 || c.Pool.IdleWeightMax != 8.0 {
 		t.Errorf("idle weights=%v/%v", c.Pool.IdleWeightPerHour, c.Pool.IdleWeightMax)
 	}
-	if c.Pool.PreferExpiring || c.ExpiringSoonDur != 72*time.Hour {
-		t.Errorf("expiring override: enabled=%v window=%v", c.Pool.PreferExpiring, c.ExpiringSoonDur)
+	if c.Pool.Prefer == nil || c.Pool.Prefer.Key != "" || c.ExpiringSoonDur != 72*time.Hour {
+		t.Errorf("expiring override: prefer=%+v window=%v", c.Pool.Prefer, c.ExpiringSoonDur)
 	}
 	if c.SessionSticky.Enabled {
 		t.Error("session_sticky.enabled want false from file")
@@ -240,8 +240,8 @@ func TestLegacyConfigKeepsPreferExpiringEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Pool.PreferExpiring {
-		t.Fatal("missing prefer_expiring must preserve default true")
+	if c.Pool.Prefer == nil || c.Pool.Prefer.Key != "expiring" || c.Pool.Prefer.Dir != -1 {
+		t.Fatalf("missing prefer must default to expiring/desc, got %+v", c.Pool.Prefer)
 	}
 }
 

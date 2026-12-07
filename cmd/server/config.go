@@ -16,6 +16,22 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 )
 
+// PreferRule 选号优先规则（替代旧的 prefer_expiring 开关）。
+//
+// Key 为空 = 不做额外优先（纯加权随机）；其余取值先按该字段把候选分档，只保留
+// 最优档，同档内再走成本分层 + 加权随机：
+//
+//	expiring 快过期积分（窗口内有快过期批次 = 1，否则 0）
+//	ratio    剩余比例（credits / credits_total）
+//	credits  剩余积分绝对值
+//	idle     久未使用（距上次使用秒数；从未使用按极大值）
+//
+// Dir = -1 降序（值大的档优先），1 升序（值小的档优先）。
+type PreferRule struct {
+	Key string `json:"key"`
+	Dir int    `json:"dir"`
+}
+
 // AccountSort 账号池表头排序状态。
 //
 // 键白名单与 internal/panel/app.js 的 ACC_SORT_KEYS 一一对应（跨语言常量，
@@ -268,11 +284,12 @@ type Config struct {
 		DegradeCooldownMax string  `json:"degrade_cooldown_max"` // 降权时长的上限钳制，默认 "2h"（仅当 cooldown 超该值才钳制）
 		IdleWeightPerHour  float64 `json:"idle_weight_per_hour"` // 闲置补偿：每小时未用 +0.5 权重
 		IdleWeightMax      float64 `json:"idle_weight_max"`      // 闲置补偿封顶，默认 5.0
-		// PreferExpiring 快过期积分加权开关，默认 true。开启且 expiring_soon 窗口内
-		// 存在有效批次时，该账号选号权重 ×3（虚拟实例，见 pool 路由加权）；
-		// 不按到期时间排序、与批次金额无关（issue #101 对齐实现口径）。
-		// 关闭后完全不使用到期信息选号。
-		PreferExpiring bool `json:"prefer_expiring"`
+		// Prefer 选号优先规则（默认快过期积分降序）。Key 为空 = 关闭，回纯加权随机。
+		// 语义是「档位优先」：先按字段分档只留最优档，同档内再成本分层 + 加权随机。
+		Prefer *PreferRule `json:"prefer,omitempty"`
+		// PreferExpiring 旧版开关（仅兼容读取）：true 等价 prefer={expiring,-1}，
+		// false 等价关闭。新配置只写 prefer，旧键保留在文件里也不会打架。
+		PreferExpiring *bool `json:"prefer_expiring,omitempty"`
 		// ExpiringSoon 快过期积分窗口（如 "168h"=7天）：签到/余额刷新时，到期时间在
 		// 此窗口内的批次令账号命中上述 ×3 加权；窗口开大 → 命中账号变多、
 		// 偏好被稀释。空/0 = 禁用该加权门槛。
@@ -388,7 +405,7 @@ func Default() *Config {
 	c.Pool.DegradeCooldownMax = "2h"
 	c.Pool.IdleWeightPerHour = 0.5
 	c.Pool.IdleWeightMax = 5.0
-	c.Pool.PreferExpiring = true
+	c.Pool.Prefer = &PreferRule{Key: "expiring", Dir: -1}
 	// 裸模型名跨域回退：本 本项目 默认开启（客户端只写一个模型名即可跟随账号池）。
 	c.Pool.CrossDomainFallback = true
 	// 裸名首选域默认国内（cn）；显式 cn:/global: 前缀不受影响。
@@ -552,7 +569,11 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_PREFER_EXPIRING"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
-			c.Pool.PreferExpiring = b
+			if b {
+				c.Pool.Prefer = &PreferRule{Key: "expiring", Dir: -1}
+			} else {
+				c.Pool.Prefer = &PreferRule{}
+			}
 		}
 	}
 	if v := os.Getenv("WB2A_DNS"); v != "" {
@@ -568,12 +589,31 @@ func (c *Config) normalize() error {
 	if c.Panel.PackageDetailLimit <= 0 {
 		c.Panel.PackageDetailLimit = 5
 	}
+	// 选号优先：旧键 prefer_expiring 先迁移（true → expiring 降序，false → 关闭），
+	// 再校验新规则的字段与方向；非法字段回落默认（快过期降序），非法方向按降序。
+	if c.Pool.Prefer == nil {
+		if c.Pool.PreferExpiring != nil && !*c.Pool.PreferExpiring {
+			c.Pool.Prefer = &PreferRule{}
+		} else {
+			c.Pool.Prefer = &PreferRule{Key: "expiring", Dir: -1}
+		}
+	}
+	switch c.Pool.Prefer.Key {
+	case "", "expiring", "ratio", "credits", "idle":
+	default:
+		c.Pool.Prefer = &PreferRule{Key: "expiring", Dir: -1}
+	}
+	if c.Pool.Prefer.Key == "" {
+		c.Pool.Prefer.Dir = 0
+	} else if c.Pool.Prefer.Dir != 1 {
+		c.Pool.Prefer.Dir = -1
+	}
 	// 模型锁池位置：只认两个枚举，其余（含老配置缺字段的空串）一律回落默认 bottom。
 	if c.Panel.ModelLocksPosition != "after_expiry" {
 		c.Panel.ModelLocksPosition = "bottom"
 	}
-	// 账号池排序：键必须是面板支持的列（老配置缺字段 = 空串 = 默认顺序），
-	// 键为空或非法一律清零；Dir 只认 -1/1，其余按降序（三态循环第一次点击的方向）。
+	// 账号池排序：键必须是面板支持的列；空键/非法键一律回落到默认「积分降序」。
+	// Dir 只认 1（升序），其余按降序（三态循环第一次点击的方向）。
 	switch c.Panel.AccountSort.Key {
 	case "name", "credits", "ratio", "success", "priority",
 		"concurrency", "requests", "tokens", "last_success":
@@ -581,7 +621,7 @@ func (c *Config) normalize() error {
 			c.Panel.AccountSort.Dir = -1
 		}
 	default:
-		c.Panel.AccountSort = AccountSort{}
+		c.Panel.AccountSort = AccountSort{Key: "credits", Dir: -1}
 	}
 	if c.Logging.RequestRetentionDays <= 0 {
 		c.Logging.RequestRetentionDays = 7

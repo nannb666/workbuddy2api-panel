@@ -57,9 +57,11 @@ type Pool struct {
 	// 加权路由的闲置补偿调优（SetWeights 注入；默认值见 defaultIdle*）。
 	idleWeightPerHour float64
 	idleWeightMax     float64
-	// preferExpiring 最早到期优先路由开关（默认 true）。开启且快过期窗口内存在有效
-	// 批次时，选号在成本层内先按最早到期排序；关闭后只使用普通加权路由。
-	preferExpiring bool
+	// preferKey/preferDir 选号优先规则（替代旧的 preferExpiring 开关）：
+	// key 为空 = 不额外优先；expiring/ratio/credits/idle 先按字段分档只留最优档，
+	// 同档内再成本分层 + 加权随机。dir = -1 降序 / 1 升序。
+	preferKey string
+	preferDir int
 	// crossDomainFallback 裸模型名跨域回退开关（默认 false = 零回归，issue #135）。
 	// 仅由选号调用方（server handler）读取：开启后，未带 realm 前缀的请求在首选域
 	// 选不到可用号时改用另一域再选一次；显式 cn:/global: 前缀不受影响。
@@ -98,7 +100,8 @@ func New(stateFp string) *Pool {
 		breakerCooldownMax: defaultBreakerCooldownMax,
 		idleWeightPerHour:  defaultIdleWeightPerHour,
 		idleWeightMax:      defaultIdleWeightMax,
-		preferExpiring:     true,
+		preferKey:          "expiring",
+		preferDir:          -1,
 		degradeThreshold:   defaultDegradeThreshold,
 		degradeCooldown:    defaultDegradeCooldown,
 		degradeCooldownMax: defaultDegradeCooldownMax,
@@ -192,11 +195,18 @@ func (p *Pool) SetWeights(idlePerHour, idleMax float64) {
 	}
 }
 
-// SetPreferExpiring 注入最早到期优先路由开关（main 从 config 解析后调用）。
-func (p *Pool) SetPreferExpiring(enabled bool) {
+// SetPrefer 注入选号优先规则（main 从 config 解析后调用；空 key = 关闭）。
+func (p *Pool) SetPrefer(key string, dir int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.preferExpiring = enabled
+	p.preferKey = key
+	if key == "" {
+		p.preferDir = 0
+	} else if dir == 1 {
+		p.preferDir = 1
+	} else {
+		p.preferDir = -1
+	}
 }
 
 // SetCrossDomainFallback 注入裸模型名跨域回退开关（issue #135；false = 零回归）。

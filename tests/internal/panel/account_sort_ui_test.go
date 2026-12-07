@@ -64,11 +64,11 @@ eq(sandbox.nextAccSort({ key: 'credits', dir: 1 }, 'tokens'), { key: 'tokens', d
 eq(sandbox.nextAccSort({ key: '', dir: 0 }, 'tokens'), { key: 'tokens', dir: -1 }, 'after cancel restarts desc');
 
 // 白名单与方向归一。
-eq(sandbox.normalizeAccSort({ key: 'group', dir: -1 }), { key: '', dir: 0 }, 'unknown key');
-eq(sandbox.normalizeAccSort({ key: '', dir: 1 }), { key: '', dir: 0 }, 'empty key');
+eq(sandbox.normalizeAccSort({ key: 'group', dir: -1 }), { key: 'credits', dir: -1 }, 'unknown key');
+eq(sandbox.normalizeAccSort({ key: '', dir: 1 }), { key: 'credits', dir: -1 }, 'empty key');
 eq(sandbox.normalizeAccSort({ key: 'ratio', dir: 7 }), { key: 'ratio', dir: -1 }, 'bad dir -> desc');
 eq(sandbox.normalizeAccSort({ key: 'last_success', dir: 1 }), { key: 'last_success', dir: 1 }, 'asc kept');
-eq(sandbox.normalizeAccSort(null), { key: '', dir: 0 }, 'null');
+eq(sandbox.normalizeAccSort(null), { key: 'credits', dir: -1 }, 'null');
 
 // 固定代理文案：名称 + 协议 + (已用账号数)。
 eq(sandbox.proxyOptionLabel({ id: 'a', name: '德国', protocol: 'http' }, 'a', true), '固定：德国 http(2)', 'label with count');

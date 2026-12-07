@@ -106,6 +106,8 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 	// 优先级是最高排序键：候选集先收敛到最高优先级组。禁用/冷却/并发满/保底/
 	// 模型级冷却已在上面作为硬过滤剔除；高优先级号不可服务时自然降级到下一组。
 	cands = maxPriorityCandidates(cands)
+	// 选号优先：先按配置字段分档只留最优档（同档内继续成本分层 + 加权随机）。
+	cands = p.preferTierCandidates(cands, now)
 	// 同优先级内首选域优先；首选域没有可选项时才用另一域（裸模型名跨域）。
 	if includeOther && realm != "" {
 		if pref := realmCandidates(cands, realm); len(pref) > 0 {
@@ -573,14 +575,61 @@ func expiringNow(e *entry, now time.Time) bool {
 		e.creditsEarliestExpiry.After(now)
 }
 
-// routingWeightOf 在普通账号权重上叠加快过期虚拟实例数量。prefer_expiring=false
-// 或账号无有效快过期批次时，实例数恒为 1，结果与旧 weightOf 完全一致。
+// routingWeightOf 普通账号权重（选号优先已改为 pick 里的档位过滤，不再乘虚拟实例）。
 func (p *Pool) routingWeightOf(e *entry, maxCredits int64, now time.Time) float64 {
-	w := p.weightOf(e, maxCredits, now)
-	if p.preferExpiring && expiringNow(e, now) {
-		return w * expiringVirtualSlots
+	return p.weightOf(e, maxCredits, now)
+}
+
+// preferValue 按 preferKey 取账号的排序值；缺数据的账号归入最差档。
+func (p *Pool) preferValue(e *entry, now time.Time) float64 {
+	switch p.preferKey {
+	case "expiring":
+		if expiringNow(e, now) {
+			return 1
+		}
+		return 0
+	case "ratio":
+		if e.creditsTotal > 0 {
+			return float64(e.credits) / float64(e.creditsTotal)
+		}
+		return 0
+	case "credits":
+		return float64(e.credits)
+	case "idle":
+		if e.lastUsed.IsZero() {
+			return 1e12 // 从未使用：永远最久
+		}
+		return now.Sub(e.lastUsed).Seconds()
 	}
-	return w
+	return 0
+}
+
+// preferTierCandidates 按选号优先规则把候选分档，只保留最优档。
+// key 为空或候选不足 2 个时原样返回（等价于关闭）。
+func (p *Pool) preferTierCandidates(cands []*entry, now time.Time) []*entry {
+	if p.preferKey == "" || len(cands) < 2 {
+		return cands
+	}
+	vals := make([]float64, len(cands))
+	for i, e := range cands {
+		vals[i] = p.preferValue(e, now)
+	}
+	best := vals[0]
+	for _, v := range vals[1:] {
+		if (p.preferDir == 1 && v < best) || (p.preferDir != 1 && v > best) {
+			best = v
+		}
+	}
+	out := make([]*entry, 0, len(cands))
+	for i, e := range cands {
+		if vals[i] == best {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return cands
+	}
+	return out
 }
 
 // SetCredits 更新账号余额。

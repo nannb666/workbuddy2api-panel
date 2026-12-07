@@ -1778,7 +1778,7 @@ func TestTokenUsagePersistsAcrossReload(t *testing.T) {
 	}
 }
 
-func TestPickPrefersExpiringByVirtualWeight(t *testing.T) {
+func TestPickPreferExpiringTier(t *testing.T) {
 	withNoPickGap(t)
 	p := New("")
 	p.Add(&auth.Auth{UID: "later"})
@@ -1803,8 +1803,8 @@ func TestPickPrefersExpiringByVirtualWeight(t *testing.T) {
 		counts[got.UID]++
 	}
 	expiring := counts["soon"] + counts["later"]
-	if expiring < 1500 || counts["none"] == 0 {
-		t.Fatalf("virtual weight distribution=%v, want expiring majority and regular non-zero", counts)
+	if expiring != 2000 || counts["none"] != 0 {
+		t.Fatalf("tier distribution=%v, want expiring-only", counts)
 	}
 }
 
@@ -1825,30 +1825,52 @@ func TestPickExpiringTieUsesExistingWeight(t *testing.T) {
 	}
 }
 
-func TestPreferExpiringDisabledRestoresWeight(t *testing.T) {
+func TestPreferTierDisabledKeepsAllCandidates(t *testing.T) {
+	withNoPickGap(t)
 	p := New("")
 	p.Add(&auth.Auth{UID: "a"})
 	p.Add(&auth.Auth{UID: "b"})
 	now := time.Now()
 	p.SetCreditsDetailed("a", 100, 100, 50, now.Add(time.Hour), 50)
 	p.SetCreditsDetailed("b", 100, 100, 0, time.Time{}, 0)
+	p.SetRandomSource(func(n int64) int64 { return 0 })
 
-	p.mu.Lock()
-	we := p.routingWeightOf(p.byUID["a"], 100, now)
-	wn := p.routingWeightOf(p.byUID["b"], 100, now)
-	p.mu.Unlock()
-	if we != wn*expiringVirtualSlots {
-		t.Fatalf("enabled expiring weight=%v want %v", we, wn*expiringVirtualSlots)
+	// 关闭优先后不再分档，两个账号都可能被选中。
+	p.SetPrefer("", 0)
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		got := p.Pick()
+		if got == nil {
+			t.Fatal("pick returned nil")
+		}
+		seen[got.UID] = true
 	}
+	if !seen["b"] {
+		t.Fatalf("disabled prefer should keep non-expiring candidate, seen=%v", seen)
+	}
+}
 
-	p.SetPreferExpiring(false)
-
-	p.mu.Lock()
-	wa := p.routingWeightOf(p.byUID["a"], 100, now)
-	wb := p.routingWeightOf(p.byUID["b"], 100, now)
-	p.mu.Unlock()
-	if wa != wb {
-		t.Fatalf("disabled expiring weights differ: %v/%v", wa, wb)
+// 剩余比例档位优先：只保留比例最高的账号。
+func TestPreferTierByRatio(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	p.Add(&auth.Auth{UID: "high"})
+	p.Add(&auth.Auth{UID: "low"})
+	p.SetCreditsDetailed("high", 90, 100, 0, time.Time{}, 0)
+	p.SetCreditsDetailed("low", 10, 100, 0, time.Time{}, 0)
+	p.SetPrefer("ratio", -1)
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	for i := 0; i < 50; i++ {
+		if got := p.Pick(); got == nil || got.UID != "high" {
+			t.Fatalf("pick=%v want high", got)
+		}
+	}
+	// 升序则反过来只留 low。
+	p.SetPrefer("ratio", 1)
+	for i := 0; i < 50; i++ {
+		if got := p.Pick(); got == nil || got.UID != "low" {
+			t.Fatalf("asc pick=%v want low", got)
+		}
 	}
 }
 

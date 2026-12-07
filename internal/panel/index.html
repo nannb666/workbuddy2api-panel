@@ -261,6 +261,16 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .usage-cell { min-width: 124px; }
 /* 剩余比例列：纯百分比，窄一点，避免把后续列挤到横向滚动外面。 */
 .ratio-cell { min-width: 56px; }
+/* 任务队列：本号队列列表（弹窗内）/ 任务中心汇总表共用 */
+.tq-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; background: var(--surface-2); }
+.tq-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin-bottom: 6px; }
+.tq-head .grow { flex: 1; }
+.tq-item { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 12.5px; }
+.tq-item:first-child { border-top: 0; }
+.tq-item .tq-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tq-item .tq-msg { color: var(--ink-3); font-size: 11.5px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tq-empty { color: var(--ink-3); font-size: 12px; padding: 4px 0; }
+
 /* 账号池排序面板：一行一个字段，右侧显示方向；手机端一行 44px 左右好点。 */
 .sort-list { display: flex; flex-direction: column; gap: 6px; }
 .sort-row { display: flex; align-items: center; gap: 12px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; font-size: 13px; user-select: none; }
@@ -894,6 +904,19 @@ socks5://user:pass@host:port"></textarea></label>
     <!-- 任务中心 -->
     <section class="view" id="view-taskscenter" hidden>
       <div class="box">
+        <header><h3>账号任务队列 <span class="hint" id="tqNote"></span></h3><span class="grow"></span>
+          <label class="sel-note">账号并发
+            <select id="tqConc"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select>
+          </label>
+          <button class="xs" id="btnTqReload">刷新队列</button></header>
+        <div class="pad">
+          <table class="acc">
+            <thead><tr><th>账号</th><th>状态</th><th class="num">排队</th><th>最近一项</th><th>更新时间</th></tr></thead>
+            <tbody id="tqBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="box">
         <header><h3>后台作业 <span class="hint" id="jobNote"></span></h3><span class="grow"></span>
           <button class="xs" id="btnJobReload">刷新作业</button></header>
         <div class="pad">
@@ -908,9 +931,6 @@ socks5://user:pass@host:port"></textarea></label>
           <h3>成长任务队列 <span class="hint" id="qcSummary"></span></h3>
           <span class="grow"></span>
           <button class="xs" id="btnSchoolVouchers" title="开学季抽奖抽中的第三方券码（活动已结束，历史券码仍可查）">查询券码</button>
-          <label class="sel-note">并发
-            <select id="qcConc"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select>
-          </label>
           <button class="xs" id="btnScanAll">扫描待办</button>
           <button class="xs primary" id="btnRunQueue">执行全部待办</button>
         </header>
@@ -1257,8 +1277,23 @@ socks5://user:pass@host:port"></textarea></label>
                 <input name="ttl" placeholder="30m">
                 <span class="hint">立即生效（GC 周期随之重启）</span></label>
             </div>
-            <div class="switch"><span class="lb">快过期积分优先</span>
-              <input type="checkbox" name="prefer_expiring"></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">选号优先</span>
+                <select name="prefer_key">
+                  <option value="">不额外优先（纯加权随机）</option>
+                  <option value="expiring">快过期积分</option>
+                  <option value="ratio">剩余比例高</option>
+                  <option value="credits">剩余积分多</option>
+                  <option value="idle">久未使用</option>
+                </select>
+                <span class="hint">先按该字段分档，只保留最优档，同档内再成本分层 + 加权随机</span></label>
+              <label class="fld"><span class="lb">优先方向</span>
+                <select name="prefer_dir">
+                  <option value="-1">降序（值大的先）</option>
+                  <option value="1">升序（值小的先）</option>
+                </select>
+                <span class="hint">快过期/剩余比例/剩余积分/久未使用，一般都选降序</span></label>
+            </div>
           </div>
         </div>
 
@@ -1452,6 +1487,12 @@ socks5://user:pass@host:port"></textarea></label>
       <div class="hint">查询上游任务进度；「接受」为报名（幂等），「领取」在进度达标后可用。所有操作走网关，无需外部脚本。</div>
     </header>
     <div class="body">
+      <!-- 本号任务队列：点「一键做全部」/单项「一键完成」都只入队，账号内串行执行 -->
+      <div class="tq-box" id="taskQueueBox" hidden>
+        <div class="tq-head"><b>本号任务队列</b><span class="hint" id="taskQueueNote"></span><span class="grow"></span>
+          <button class="xs ghost" id="btnTaskQueueClear">清空排队</button></div>
+        <div id="taskQueueList"></div>
+      </div>
       <div class="state" id="taskState"><span class="dots">加载中</span></div>
       <div class="tbl-wrap">
         <table class="acc md" id="taskTable" hidden>
@@ -1463,7 +1504,7 @@ socks5://user:pass@host:port"></textarea></label>
     <footer>
       <span class="grow"></span>
       <button id="btnTaskAcceptAll">全部接受</button>
-      <button id="btnTaskAutoAll" class="primary">一键完成可自动任务</button>
+      <button id="btnTaskAutoAll" class="primary">一键做全部（排队）</button>
       <button id="btnTaskReload">重新查询</button>
       <button id="btnCloseTask">关闭</button>
     </footer>

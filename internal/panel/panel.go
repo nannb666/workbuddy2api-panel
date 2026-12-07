@@ -127,6 +127,13 @@ type Panel struct {
 	// proxyAccountMu 串行化账号/realm 代理绑定的读-改-写。
 	proxyAccountMu sync.Mutex
 
+	// tq* 手动任务队列：每账号一条 FIFO，账号内串行、账号间受 tqConc 限制。
+	tqMu     sync.Mutex
+	tqCond   *sync.Cond
+	tqQueues map[string]*accountTaskQueue
+	tqConc   int
+	tqActive int
+
 	// accountSort 账号池表头排序的进程内镜像（配置项 panel.account_sort）。
 	// overview 每 5 秒被所有打开的浏览器轮询，这里存内存副本，避免每轮重新解析
 	// config.json；写入统一走 SaveConfig → main 的 saveConfig 闭包回调 SetAccountSort。
@@ -152,6 +159,22 @@ func (p *Panel) tryLockAccount(uid string) bool {
 	}
 	p.taskMu.Unlock()
 	return mu.TryLock()
+}
+
+// lockAccount 阻塞获取账号任务锁（队列 worker 用：等前面的动作跑完再接着跑，
+// 而不是像 tryLockAccount 那样直接失败）。
+func (p *Panel) lockAccount(uid string) {
+	p.taskMu.Lock()
+	if p.taskLocks == nil {
+		p.taskLocks = make(map[string]*sync.Mutex)
+	}
+	mu := p.taskLocks[uid]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		p.taskLocks[uid] = mu
+	}
+	p.taskMu.Unlock()
+	mu.Lock()
 }
 
 // unlockAccount 释放账号任务锁（与 tryLockAccount 配对）。
@@ -223,6 +246,12 @@ func (p *Panel) routes() {
 	p.proxyRoutes()
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("PUT /panel/api/panel/account_sort", p.withAuth(p.accountSortHandler))
+	p.mux.HandleFunc("GET /panel/api/tasks/queues", p.withAuth(p.taskQueuesHandler))
+	p.mux.HandleFunc("POST /panel/api/tasks/queues/enqueue_all", p.withAuth(p.taskQueuesEnqueueAllHandler))
+	p.mux.HandleFunc("POST /panel/api/tasks/queues/concurrency", p.withAuth(p.taskQueuesConcurrencyHandler))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks/queue", p.withAuth(p.taskQueueAccountHandler))
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/tasks/queue", p.withAuth(p.taskQueueAccountHandler))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/queue", p.withAuth(p.taskQueueEnqueueHandler))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.withAuth(p.requestMetrics))
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.withAuth(p.requestLogs))
