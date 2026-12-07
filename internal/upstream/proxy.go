@@ -34,10 +34,19 @@ func gzipRequestBody(req *http.Request) {
 	if err := zw.Close(); err != nil {
 		return
 	}
-	req.Body = io.NopCloser(&buf)
-	req.ContentLength = int64(buf.Len())
+	gz := append([]byte(nil), buf.Bytes()...)
+	req.Body = io.NopCloser(bytes.NewReader(gz))
+	req.ContentLength = int64(len(gz))
+	// GetBody 必须同步换成**压缩后**的读副本：http.NewRequest 的 GetBody 指向
+	// 未压缩原文，一旦 Transport 因 idle 连接失效重试（POST + GetBody 非 nil 时
+	// Go 允许重放），重试会拿原始 JSON 配 gzip 头 + 压缩后的 ContentLength 发出去，
+	// 上游 gunzip 读到半截流 → 11101 "Unmarshal chat params failed: unexpected EOF"
+	// （12-07 18:03/18:32/19:15 线上三例，DSH 大请求体）。
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(gz)), nil
+	}
 	req.Header.Set("Content-Encoding", "gzip")
-	req.Header.Set("Content-Length", strconv.Itoa(buf.Len()))
+	req.Header.Set("Content-Length", strconv.Itoa(len(gz)))
 }
 
 // officialConnectionValue 给出该 path 上官方客户端实际发送的 Connection 值。

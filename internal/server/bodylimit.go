@@ -10,11 +10,17 @@
 package server
 
 import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/andybalholm/brotli"
 )
 
 // defaultMaxPayloadBytes 缺省上限（64 MiB）。允许范围由配置层校验
@@ -62,7 +68,40 @@ func (h *Handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, *bod
 	if err != nil {
 		return nil, &bodyReadError{Err: err}
 	}
-	return body, nil
+	// 入站压缩体（gzip/deflate/br）：先解压再交给后续解析。不解压会把压缩字节当
+	// JSON 转发给上游，上游要么报 11101 "invalid character '\x1f'"（没带 gzip 头）
+	// 要么解析半截流报 "unexpected EOF"（12-07 DSH 对话实测）。
+	decoded, derr := decodeRequestBody(body, r.Header.Get("Content-Encoding"), limit)
+	if derr != nil {
+		return nil, &bodyReadError{Err: derr}
+	}
+	if int64(len(decoded)) > limit {
+		return nil, &bodyReadError{TooLarge: true, Limit: limit}
+	}
+	return decoded, nil
+}
+
+// decodeRequestBody 按 Content-Encoding 解压入站 body；解压结果同样受 limit 约束
+// （防 zip bomb）。未知编码保持旧行为（原样返回），不主动拒绝。
+func decodeRequestBody(raw []byte, enc string, limit int64) ([]byte, error) {
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case "", "identity":
+		return raw, nil
+	case "gzip":
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		return io.ReadAll(io.LimitReader(zr, limit+1))
+	case "deflate":
+		fr := flate.NewReader(bytes.NewReader(raw))
+		defer fr.Close()
+		return io.ReadAll(io.LimitReader(fr, limit+1))
+	case "br":
+		return io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(raw)), limit+1))
+	}
+	return raw, nil
 }
 
 // drainBody 排空剩余上传（最多 limit 字节或 2s 到点即停）。限时是为了不让一个慢速
