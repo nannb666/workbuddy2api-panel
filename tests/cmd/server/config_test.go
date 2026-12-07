@@ -155,7 +155,7 @@ func TestNewPoolConfigDefaults(t *testing.T) {
 		t.Errorf("idle weights=%v/%v", c.Pool.IdleWeightPerHour, c.Pool.IdleWeightMax)
 	}
 	if c.Pool.Prefer == nil || c.Pool.Prefer.Key != "expiring" || c.Pool.Prefer.Dir != -1 || c.ExpiringSoonDur != 7*24*time.Hour {
-		t.Errorf("expiring defaults: prefer=%+v window=%v", c.Pool.Prefer, c.ExpiringSoonDur)
+		t.Errorf("prefer defaults: %+v window=%v", c.Pool.Prefer, c.ExpiringSoonDur)
 	}
 	if c.SoftRateMaxDur.Hours() != 2 {
 		t.Errorf("soft_rate_max=%v want 2h", c.SoftRateMaxDur)

@@ -1272,27 +1272,15 @@ socks5://user:pass@host:port"></textarea></label>
                 <span class="hint">余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭</span></label>
               <label class="fld"><span class="lb">快过期路由窗口</span>
                 <input name="expiring_soon" placeholder="168h">
-                <span class="hint">窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭</span></label>
+                <span class="hint">窗口内有快过期批次的账号算「快过期」档；0 关闭该判定</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL</span>
                 <input name="ttl" placeholder="30m">
                 <span class="hint">立即生效（GC 周期随之重启）</span></label>
             </div>
-            <div class="grid2">
-              <label class="fld"><span class="lb">选号优先</span>
-                <select name="prefer_key">
-                  <option value="">不额外优先（纯加权随机）</option>
-                  <option value="expiring">快过期积分</option>
-                  <option value="ratio">剩余比例高</option>
-                  <option value="credits">剩余积分多</option>
-                  <option value="idle">久未使用</option>
-                </select>
-                <span class="hint">先按该字段分档，只保留最优档，同档内再成本分层 + 加权随机</span></label>
-              <label class="fld"><span class="lb">优先方向</span>
-                <select name="prefer_dir">
-                  <option value="-1">降序（值大的先）</option>
-                  <option value="1">升序（值小的先）</option>
-                </select>
-                <span class="hint">快过期/剩余比例/剩余积分/久未使用，一般都选降序</span></label>
+            <div class="fld">
+              <span class="lb">选号优先</span>
+              <div id="preferList" class="sort-list"></div>
+              <span class="hint">点一行切换：降序 ▼ → 升序 ▲ → 取消（不额外优先）。默认快过期积分降序；先按该字段分档只留最优档，同档内再成本分层 + 加权随机。</span>
             </div>
           </div>
         </div>

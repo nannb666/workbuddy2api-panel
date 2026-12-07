@@ -1885,7 +1885,7 @@ const CFG_MAP = {
   models_bare_ids: ['models', 'bare_ids'],
   preferred_realm: ['pool', 'preferred_realm'],
   cross_domain_fallback: ['pool', 'cross_domain_fallback'],
-  prefer_key: ['pool', 'prefer', 'key'], prefer_dir: ['pool', 'prefer', 'dir'], expiring_soon: ['pool', 'expiring_soon'],
+  expiring_soon: ['pool', 'expiring_soon'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
   breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
   idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
@@ -1946,6 +1946,8 @@ async function loadConfig() {
     const d = await api('config');
     cfgLoaded = d.config;
     applyModelLocksPosition(cfgLoaded && cfgLoaded.panel && cfgLoaded.panel.model_locks_position);
+    preferState = normalizePrefer(cfgLoaded && cfgLoaded.pool && cfgLoaded.pool.prefer);
+    renderPreferList();
     $('cfgPath').textContent = d.path || '';
     const f = $('cfgForm');
     for (const [name, path] of Object.entries(CFG_MAP)) {
@@ -1960,6 +1962,44 @@ async function loadConfig() {
     $('cfgNote').textContent = '';
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
 }
+/* ── 选号优先（行式列表，点一行切换 降序 → 升序 → 取消） ───────────── */
+const PREFER_FIELDS = [
+  ['expiring', '快过期积分'],
+  ['ratio', '剩余比例高'],
+  ['credits', '剩余积分多'],
+  ['idle', '久未使用'],
+];
+let preferState = { key: 'expiring', dir: -1 };
+
+function normalizePrefer(v) {
+  const key = v && typeof v.key === 'string' ? v.key : '';
+  if (!key || !PREFER_FIELDS.some(f => f[0] === key)) return { key: 'expiring', dir: -1 };
+  return { key: key, dir: Number(v.dir) === 1 ? 1 : -1 };
+}
+
+function renderPreferList() {
+  const box = $('preferList');
+  if (!box) return;
+  box.innerHTML = PREFER_FIELDS.map(([key, label]) => {
+    const on = preferState.key === key;
+    const state = on ? (preferState.dir > 0 ? '▲ 升序' : '▼ 降序') : '—';
+    return '<div class="sort-row' + (on ? ' on' : '') + '" data-prefer-key="' + key + '">' +
+      '<span class="sort-name">' + esc(label) + '</span>' +
+      '<span class="sort-state">' + state + '</span></div>';
+  }).join('');
+}
+
+if ($('preferList')) $('preferList').addEventListener('click', ev => {
+  const row = ev.target.closest('.sort-row');
+  if (!row) return;
+  const key = row.dataset.preferKey;
+  if (preferState.key !== key) preferState = { key: key, dir: -1 };
+  else if (preferState.dir === -1) preferState = { key: key, dir: 1 };
+  else preferState = { key: '', dir: 0 };   // 取消 = 不额外优先
+  renderPreferList();
+  $('cfgNote').textContent = '选号优先已改，点保存后热生效';
+});
+
 function collectConfig() {
   const f = $('cfgForm'), out = {};
   for (const [name, path] of Object.entries(CFG_MAP)) {
@@ -1971,14 +2011,15 @@ function collectConfig() {
     else {
       const raw = el.value.trim();
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
-      if (name === 'prefer_dir') v = Number(raw);      // 下拉框给的是字符串，后端要 int
-      else if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
+      if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
       else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
       else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
       else v = raw;
     }
     if (v !== undefined) put(out, path, v);
   }
+  // 选号优先不是表单控件（行式列表），单独塞回 pool.prefer。
+  put(out, ['pool', 'prefer'], { key: preferState.key, dir: preferState.dir });
   return out;
 }
 /* Go 时长字段即时校验：空 = 沿用现值（collectConfig 跳过发送）；非空必须是
