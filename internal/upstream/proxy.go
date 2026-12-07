@@ -11,6 +11,9 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/proxypool"
 )
 
+// gzipBodyMax gzipRequestBody 的护栏：超过该体积不压缩，避免截断请求体。
+const gzipBodyMax = 64 << 20
+
 // gzipRequestBody 对 >=1KB 的 chat 请求体做 gzip（官方客户端形态）。
 // 用 GetBody 取独立读副本，不改写调用方已构造的 Body。
 func gzipRequestBody(req *http.Request) {
@@ -22,9 +25,17 @@ func gzipRequestBody(req *http.Request) {
 		return
 	}
 	defer src.Close()
-	data, err := io.ReadAll(io.LimitReader(src, 8<<20))
+	// 读全量：chat 的 body 本来就是内存里的 prepared []byte，不存在流式大文件。
+	// 旧实现用 LimitReader(8MB) 截断后继续 gzip，>8MB 的请求体会把半截 JSON 发给
+	// 上游 → 11101 "Unmarshal chat params failed: unexpected EOF"（12-07 实测 9MB/12MB
+	// 必现、4MB 正常）。这里用 64MB 护栏兜底：超限就**放弃 gzip**、原样发送，
+	// 宁可少一层指纹也不能把 body 改坏。
+	data, err := io.ReadAll(io.LimitReader(src, gzipBodyMax+1))
 	if err != nil || len(data) < 1024 {
 		return
+	}
+	if int64(len(data)) > gzipBodyMax {
+		return // 超大请求体：跳过 gzip，完整发送原文
 	}
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)

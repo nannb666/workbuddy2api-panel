@@ -59,3 +59,28 @@ func TestGzipRequestBodyReplayConsistent(t *testing.T) {
 		}
 	}
 }
+
+// 超过 gzipBodyMax 的请求体必须跳过压缩、原样完整发送。
+// 旧实现 LimitReader(8MB) 截断后仍 gzip，>8MB 的 DSH 长会话会发半截 JSON，
+// 上游 11101 "Unmarshal chat params failed: unexpected EOF"。
+func TestGzipRequestBodyLargeSkipsGzip(t *testing.T) {
+	big := bytes.Repeat([]byte("a"), gzipBodyMax+1024)
+	req, err := http.NewRequest("POST", "https://example.com/v2/chat/completions", bytes.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gzipRequestBody(req)
+	if got := req.Header.Get("Content-Encoding"); got != "" {
+		t.Fatalf("超大 body 不应压缩，Content-Encoding=%q", got)
+	}
+	sent, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sent, big) {
+		t.Fatalf("body 被截断：sent=%d want=%d", len(sent), len(big))
+	}
+	if int64(len(sent)) != req.ContentLength {
+		t.Fatalf("ContentLength=%d actual=%d", req.ContentLength, len(sent))
+	}
+}
