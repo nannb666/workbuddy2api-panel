@@ -2440,43 +2440,25 @@ start();
 /* ── 积分任务 ─────────────────────────────────────────────────────── */
 let taskUID = null;
 
-// 可自动完成的任务（与后端 autoActions 表一致）：判据为行为事件、可经网关复现。
-// 其余任务需在官方客户端内交互，面板只展示指引（行 title 提示）。
-// 注意：键含点号（Model_chat_GLM5.2）必须加引号，否则会被解析成属性访问 + 数字字面量。
-const AUTO_TASKS = {
-  'chat_5': '上报 5 条对话活跃事件（自动补足差额）',
-  'first_buddy': '上报解锁 → 同意协议 → 领取第一只 Buddy',
-  'Model_chat_GLM5.2': '接受任务 → glm-5.2 真实对话一次 → 对齐模型上报',
-  'RichMeow_Chat': '桌面指纹事件链上报（已验证可点亮）',
-  'Buddy_App': '上报「进入 Buddy 应用」事件链（已验证可点亮）',
-  'Buddy_App_QQ': '上报「进入企鹅教师助手」事件链（已验证可点亮）',
-  'automation_1': '上报「定时任务创建」事件（已验证可点亮）',
-  'Library_read': '上报「读资料库介绍」事件（已验证可点亮）',
-  'template_5': '上报「使用模板创建任务」事件组 ×5（三账号实测点亮）',
-  'playbook_prompt': '上报「灵感案例做同款发送 Prompt」事件组（三账号实测点亮）',
-  'create_canvas': '上报「设计创意画布创建」事件组（三账号实测点亮，+300 分）',
-  'expert_5': '真实专家召唤+使用链 ×5（专家市场+真实 chat，三账号实测点亮）',
-  'Expert_team_use_3': '真实专家团召唤+使用链 ×3（三账号实测点亮）',
-  'Hp_Appearance': '设置主题 API + 皮肤生效事件（两账号实测点亮）',
-  'black_cat': '夜猫子：23:00–08:00 窗口内 glm-5.2 对话补足（窗口外提示等 23 点排程）',
-  'Expert_lighthouse': '真实轻量云专家召唤+使用链（真实对话 requestId，两账号实测点亮）',
-  'skill_1': '真实对话 + skill_info 技能加载事件（实测点亮）',
-  'school_season': '校园日（小程序口径）：accept → mini 对话+activityId 上报 → 领奖（+100c+5e）',
-  'Sequential_Tasks_1': '小程序首对话（小程序口径）：accept → mini 对话上报 → 领奖（+100c+5e）',
-  'Sequential_Tasks_2': '小程序选专家对话（小程序口径）：市场专家 id → accept → expert_actual_use 上报 → 领奖（+200c+5e）',
-  'Sequential_Tasks_3': '小程序五次对话（小程序口径）：accept → mini 对话上报 ×5（自动补差额）→ 领奖（+300c+5e）',
-  'Sequential_Tasks_4': '小程序定时任务（预留，每日零点解锁一环）：accept → 定时任务创建事件 → 领奖（判据待解锁验证）',
-  'Sequential_Tasks_5': '小程序使用 GLM5.2（预留）：accept → 带模型字段的 mini 对话上报 → 领奖（判据待解锁验证）',
-  'Sequential_Tasks_6': '小程序十次对话（预留）：accept → mini 对话上报 ×target（自动补差额）→ 领奖',
-  'Sequential_Tasks_7': '体验灵感功能（预留，疑 PC 口径）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）'
-};
+// 任务目录由后端 GET /tasks/actions 下发（单一来源）：前端不再硬编码 AUTO_TASKS。
+// capability: auto=有「一键完成」，desktop=需桌面端，manual=人工任务。
+let TASK_ACTIONS = null;
+async function loadTaskActions() {
+  if (TASK_ACTIONS) return TASK_ACTIONS;
+  try {
+    const d = await api('tasks/actions');
+    TASK_ACTIONS = {};
+    for (const a of (d.actions || [])) TASK_ACTIONS[a.code] = a;
+  } catch (e) { TASK_ACTIONS = {}; }
+  return TASK_ACTIONS;
+}
 
 function openTasks(uid) {
   taskUID = uid;
   $('taskWho').textContent = uid.slice(0, 16);
   $('taskVeil').classList.add('on');
   $('btnTaskReload').hidden = false;
-  loadTasks();
+  loadTaskActions().then(loadTasks);
   loadTaskQueue();
   startTqPoll(); // 队列进度 2.5 秒刷新
 }
@@ -2618,11 +2600,20 @@ async function loadTasks() {
         : t.locked ? '<span class="tag mute">未解锁</span>'
         : t.accept_status === 'accepted' ? '<span class="tag mute">进行中</span>'
         : '<span class="tag mute">未接受</span>';
-      const acted = t.claimed || t.locked ? ''
-        : t.claimable ? '<button class="xs primary" data-t="claim" data-c="' + esc(t.task_code) + '">领取</button>'
-        : AUTO_TASKS[t.task_code] ? '<button class="xs primary" data-t="auto" data-c="' + esc(t.task_code) + '" title="' + esc(AUTO_TASKS[t.task_code]) + '">一键完成</button>'
-        : t.accept_status === 'accepted' ? ''
-        : '<button class="xs" data-t="accept" data-c="' + esc(t.task_code) + '">接受</button>';
+      // 操作列按后端目录的能力等级渲染：auto=一键完成，desktop/manual=标签说明，
+      // 目录里没有的码=官方新增未支持，标红提示而不是静默只给「接受」。
+      const act = (TASK_ACTIONS || {})[t.task_code];
+      const cap = act ? act.capability : (t.capability || '');
+      let acted;
+      if (t.claimed || t.locked) acted = '';
+      else if (t.claimable) acted = '<button class="xs primary" data-t="claim" data-c="' + esc(t.task_code) + '">领取</button>';
+      else if (cap === 'auto') acted = '<button class="xs primary" data-t="auto" data-c="' + esc(t.task_code) + '" title="' + esc((act && act.desc) || '') + '">一键完成</button>';
+      else if (cap === 'desktop') acted = '<span class="tag mute" title="' + esc((act && act.desc) || '') + '">需桌面端</span>';
+      else if (cap === 'manual') acted = '<span class="tag warn" title="' + esc((act && act.desc) || '') + '">人工任务</span>';
+      else acted = '<span class="tag bad" title="官方已下发、本地尚未支持">官方新任务</span>';
+      if (!t.claimed && !t.locked && !t.claimable && cap !== 'auto' && cap !== 'desktop' && cap !== 'manual') {
+        if (t.accept_status !== 'accepted') acted += ' <button class="xs" data-t="accept" data-c="' + esc(t.task_code) + '">接受</button>';
+      }
       // 操作指引（description/task_desc）挂 title 提示：如何完成交给用户看
       const tip = [t.title, t.task_desc || t.description, t.jump_url ? '跳转：' + t.jump_url : ''].filter(Boolean).join('\n');
       return '<tr title="' + esc(tip) + '"><td class="mark" aria-hidden="true"><i></i></td>' +

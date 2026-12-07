@@ -246,6 +246,7 @@ func (p *Panel) routes() {
 	p.proxyRoutes()
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("PUT /panel/api/panel/account_sort", p.withAuth(p.accountSortHandler))
+	p.mux.HandleFunc("GET /panel/api/tasks/actions", p.withAuth(p.tasksActions))
 	p.mux.HandleFunc("GET /panel/api/tasks/queues", p.withAuth(p.taskQueuesHandler))
 	p.mux.HandleFunc("POST /panel/api/tasks/queues/enqueue_all", p.withAuth(p.taskQueuesEnqueueAllHandler))
 	p.mux.HandleFunc("POST /panel/api/tasks/queues/concurrency", p.withAuth(p.taskQueuesConcurrencyHandler))

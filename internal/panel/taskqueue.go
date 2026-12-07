@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
 // TaskQueueItem 队列里的一项。Kind=all 表示"一键做全部"，task 表示单个任务。
@@ -24,6 +26,8 @@ type TaskQueueItem struct {
 	Label      string     `json:"label"`
 	Status     string     `json:"status"` // pending | running | done | error | skipped
 	Message    string     `json:"message,omitempty"`
+	// JobID 非空表示这一项来自后台作业（task-jobs.json 的记录），执行前后要回写作业状态。
+	JobID      string     `json:"-"`
 	EnqueuedAt time.Time  `json:"enqueued_at"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
@@ -143,6 +147,46 @@ func (p *Panel) enqueueAccountTask(uid, kind, code string) (TaskQueueItem, int, 
 	return *item, pending - 1, nil
 }
 
+// enqueueAccountTaskJob 后台作业入队（不去重：作业每次都是新的一轮）。
+func (p *Panel) enqueueAccountTaskJob(uid, jobID string) error {
+	if p.cfg.Pool == nil || p.cfg.Pool.AuthByUID(uid) == nil {
+		return errTaskJobAccount
+	}
+	id, err := newTaskJobID()
+	if err != nil {
+		return err
+	}
+	q := p.taskQueueOf(uid)
+	q.mu.Lock()
+	q.items = append(q.items, &TaskQueueItem{
+		ID: id, Kind: "all", Label: "后台作业：一键做全部", Status: "pending",
+		EnqueuedAt: time.Now().UTC(), JobID: jobID,
+	})
+	start := !q.running
+	if start {
+		q.running = true
+	}
+	p.trimQueueLocked(q)
+	q.mu.Unlock()
+	if start {
+		go p.runAccountTaskQueue(uid)
+	}
+	return nil
+}
+
+// markTaskJobRunning / finishTaskJob 把队列执行进度回写到作业记录。
+func (p *Panel) markTaskJobRunning(uid, jobID string) {
+	if m := p.getTaskJobManager(); m != nil {
+		m.setRunning(uid, jobID)
+	}
+}
+
+func (p *Panel) finishTaskJob(uid, jobID, status, msg string) {
+	if m := p.getTaskJobManager(); m != nil {
+		m.finish(uid, jobID, status, msg)
+	}
+}
+
 // trimQueueLocked 裁掉超出上限的最老已结束项（pending/running 永不裁）。
 func (p *Panel) trimQueueLocked(q *accountTaskQueue) {
 	if len(q.items) <= maxTaskQueueItems {
@@ -230,34 +274,51 @@ func (p *Panel) runAccountTaskQueue(uid string) {
 		}
 		// 与单任务/一键完成共用同一把账号锁：阻塞等待而不是跳过，
 		// 保证"排队"语义（前面的同步动作跑完自动接着跑）。
+		if item.JobID != "" {
+			p.markTaskJobRunning(uid, item.JobID)
+		}
 		p.lockAccount(uid)
-		status, msg := "done", ""
-		if item.Kind == "all" {
-			results := p.runAutoAll(a)
-			okN, errN := 0, 0
-			for _, r := range results {
-				switch r["status"] {
-				case "done":
-					okN++
-				case "error":
-					errN++
-				}
-			}
-			msg = fmt.Sprintf("完成 %d 项，失败 %d 项", okN, errN)
-			if okN == 0 && errN > 0 {
-				status = "error"
-			}
-		} else {
-			m, err := p.runGrowthQueued(a, item.Code)
-			if err != nil {
-				status, msg = "error", err.Error()
+		status, msg := p.execQueueItem(a, item)
+		// 单项任务失败自动重试 1 次（间隔 5 秒）。「全部」不整轮重试，避免重复消耗配额。
+		if status == "error" && item.Kind == "task" {
+			time.Sleep(5 * time.Second)
+			if st2, msg2 := p.execQueueItem(a, item); st2 == "done" {
+				status, msg = "done", msg2+"（重试后成功）"
 			} else {
-				msg = m
+				status, msg = "error", msg+"；重试仍失败："+msg2
 			}
 		}
 		p.unlockAccount(uid)
 		p.setQueueResult(uid, item.ID, status, msg)
+		if item.JobID != "" {
+			p.finishTaskJob(uid, item.JobID, status, msg)
+		}
 	}
+}
+
+// execQueueItem 执行单个队列项：all=跑整轮自动任务，task=跑单项。
+func (p *Panel) execQueueItem(a *auth.Auth, item *TaskQueueItem) (string, string) {
+	if item.Kind == "all" {
+		results := p.runAutoAll(a)
+		okN, errN := 0, 0
+		for _, r := range results {
+			switch r["status"] {
+			case "done":
+				okN++
+			case "error":
+				errN++
+			}
+		}
+		if okN == 0 && errN > 0 {
+			return "error", fmt.Sprintf("完成 %d 项，失败 %d 项", okN, errN)
+		}
+		return "done", fmt.Sprintf("完成 %d 项，失败 %d 项", okN, errN)
+	}
+	msg, err := p.runGrowthQueued(a, item.Code)
+	if err != nil {
+		return "error", err.Error()
+	}
+	return "done", msg
 }
 
 // queueViewOf 组装单账号队列视图（按入队顺序，最新的排在后面）。

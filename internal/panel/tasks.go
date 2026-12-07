@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // acceptBatchGap 批量接受的批间节流（对齐脚本 1.05s 口径，避免上游风控）。
@@ -52,7 +53,32 @@ func (p *Panel) accountTasks(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": tasks})
+	// 按任务目录标注能力；目录里没有的码 = 官方新增未支持，单独列出来给前端提示。
+	type taskView struct {
+		upstream.Task
+		Capability  string `json:"capability"`
+		Supported   bool   `json:"supported"`
+		AutoSupport bool   `json:"auto_supported"`
+	}
+	cat := taskCatalogMap()
+	out := make([]taskView, 0, len(tasks))
+	unknown := make([]string, 0)
+	for _, t := range tasks {
+		entry, ok := cat[t.TaskCode]
+		if !ok {
+			unknown = append(unknown, t.TaskCode)
+			entry = TaskActionView{Code: t.TaskCode, Name: t.TaskCode, Capability: CapManual}
+		}
+		out = append(out, taskView{
+			Task: t, Capability: entry.Capability, Supported: ok, AutoSupport: ok && entry.Capability == CapAuto,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": out, "unknown_tasks": unknown})
+}
+
+// tasksActions 任务目录：前端按 capability 渲染按钮/标签，不再硬编码任务清单。
+func (p *Panel) tasksActions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "actions": TaskCatalog()})
 }
 
 // accountTaskAccept 接受任务（报名；幂等）。

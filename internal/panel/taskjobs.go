@@ -281,8 +281,17 @@ func (p *Panel) StartAccountTaskJob(uid, trigger string) (TaskJob, bool, error) 
 		p.unlockAccount(uid)
 		return TaskJob{}, false, fmt.Errorf("persist task job: %w", err)
 	}
-	m.wg.Add(1)
-	go m.run(uid, job.ID, a)
+	// 执行统一交给面板任务队列（账号内串行 / 账号间并发），作业记录只负责落盘状态。
+	if err := p.enqueueAccountTaskJob(uid, job.ID); err != nil {
+		delete(m.active, uid)
+		if hadPrevious {
+			m.jobs[uid] = previous
+		} else {
+			delete(m.jobs, uid)
+		}
+		p.unlockAccount(uid)
+		return TaskJob{}, false, err
+	}
 	return cloneTaskJob(job), true, nil
 }
 
@@ -533,6 +542,24 @@ func (m *taskJobManager) observe(uid, jobID string, event autoTaskRunEvent) {
 	m.jobs[uid] = job
 	if err := m.persistLocked(); err != nil {
 		log.Printf("panel: 保存后台任务进度 uid=%s: %v", uid, err)
+	}
+}
+
+// setRunning 队列开始执行该作业时把记录切到 running（并发安全，忽略过期作业）。
+func (m *taskJobManager) setRunning(uid, jobID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job, ok := m.jobs[uid]
+	if !ok || job.ID != jobID {
+		return
+	}
+	job.Status = "running"
+	job.Message = "任务队列执行中"
+	job.CurrentTask = "执行队列项"
+	job.UpdatedAt = time.Now().UTC()
+	m.jobs[uid] = job
+	if err := m.persistLocked(); err != nil {
+		log.Printf("panel: 保存后台任务运行状态 uid=%s: %v", uid, err)
 	}
 }
 

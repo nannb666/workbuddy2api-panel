@@ -15,8 +15,11 @@
 //   - expert_actual_use（三账号实测）
 //   - Hp_Appearance：appearance/set + appearance_skin_apply 事件（两账号实测）
 //
-// 仍未破解：skill_1（疑似要求真实 Skill 工具调用）。
-// 不做：Expert_lighthouse（需真实连接器授权）、Expert_Philanthropy（真实捐款）。
+// skill_1：已实现（Attempt=true，真实对话 + skill_info 事件，上游偶尔不计分）。
+// Expert_lighthouse：已实现（真实专家链 + actual_use(mode:LOCAL)）。
+// 新增：skill_share（真实 asset-share 渠道）、expert_use_*（指定专家 ID）、
+// WorkBuddy_Valorant（指定专家 ID）。
+// 不做：Expert_Philanthropy（真实捐款）、wb_finder_follow（微信内关注）。
 //
 // 所有动作幂等：已 claimed/已达标的任务直接跳过，不重复消耗上游配额。
 package panel
@@ -37,140 +40,231 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
-// autoAction 一个可自动化的任务动作。
+// autoAction 一个任务动作，同时也是面板任务目录的条目。
+// Capability 决定前端怎么展示：auto = 有一键按钮，desktop = 需桌面客户端，
+// manual = 人工操作（关注公众号、真实捐款等），前端不再维护第二份任务清单。
 type autoAction struct {
-	TaskCode string // 目标任务 code
-	Desc     string // 展示用说明
-	Attempt  bool   // true = 尝试型（上游未证实可脚本化，跑了可能不点亮）
-	run      func(p *Panel, a *auth.Auth) (string, error)
+	TaskCode   string // 目标任务 code
+	Name       string // 中文名（面板展示，后端唯一来源）
+	Desc       string // 展示用说明
+	Capability string // auto | desktop | manual
+	Attempt    bool   // true = 尝试型（上游未证实可脚本化，跑了可能不点亮）
+	run        func(p *Panel, a *auth.Auth) (string, error)
 }
+
+// 任务能力常量。
+const (
+	CapAuto    = "auto"    // 可一键完成
+	CapDesktop = "desktop" // 需官方桌面端/客户端交互
+	CapManual  = "manual"  // 人工操作（微信关注、真实捐款等）
+)
 
 // autoActions 已实现的任务动作表（顺序即执行顺序：先解锁依赖项）。
 // first_buddy 依赖活跃上报解锁，故 chat_5/first_buddy 的执行都自带 report 步骤。
 var autoActions = []autoAction{
 	{
 		TaskCode: "chat_5",
+		Name:       "和 AI 聊天 5 次",
+		Capability: CapAuto,
 		Desc:     "上报 5 条对话活跃事件（自动补足差额）",
 		run:      runChat5,
 	},
 	{
 		TaskCode: "first_buddy",
+		Name:       "领取一只 Buddy",
+		Capability: CapAuto,
 		Desc:     "上报解锁 → 同意协议 → 领取第一只 Buddy（+300 分）",
 		run:      runFirstBuddy,
 	},
 	{
 		TaskCode: "Model_chat_GLM5.2",
+		Name:       "GLM-5.2 模型对话",
+		Capability: CapAuto,
 		Desc:     "接受任务 → glm-5.2 真实对话一次 → 对齐模型上报",
 		run:      runModelChat,
 	},
 	{
 		TaskCode: "RichMeow_Chat",
+		Name:       "桌面端对话",
+		Capability: CapAuto,
 		Desc:     "桌面指纹事件链上报（已验证：纯 API 可点亮，三账号实测）",
 		run:      runRichMeow,
 	},
 	{
 		TaskCode: "Buddy_App",
+		Name:       "发现应用",
+		Capability: CapAuto,
 		Desc:     "上报「进入 Buddy 应用」事件链（已验证：纯 API 可点亮）",
 		run:      runBuddyApp,
 	},
 	{
 		TaskCode: "Buddy_App_QQ",
+		Name:       "企鹅教师助手",
+		Capability: CapAuto,
 		Desc:     "上报「进入企鹅教师助手」事件链（已验证：纯 API 可点亮）",
 		run:      runBuddyApp,
 	},
 	{
 		TaskCode: "automation_1",
+		Name:       "设置自动化任务",
+		Capability: CapAuto,
 		Desc:     "上报「定时任务创建」事件（已验证：纯 API 可点亮）",
 		run:      runAutomationCreate,
 	},
 	{
 		TaskCode: "Library_read",
+		Name:       "体验资料库",
+		Capability: CapAuto,
 		Desc:     "上报「读资料库介绍」事件（已验证：纯 API 可点亮）",
 		run:      runLibraryRead,
 	},
 	{
 		TaskCode: "template_5",
+		Name:       "使用 5 个模板",
+		Capability: CapAuto,
 		Desc:     "上报「使用模板创建任务」事件组 ×5（已验证：三账号点亮）",
 		run:      runTemplateUse,
 	},
 	{
 		TaskCode: "playbook_prompt",
+		Name:       "探索优秀灵感",
+		Capability: CapAuto,
 		Desc:     "上报「灵感案例做同款发送 Prompt」事件组（已验证：三账号点亮）",
 		run:      runPlaybookPrompt,
 	},
 	{
 		TaskCode: "create_canvas",
+		Name:       "设计创意模式",
+		Capability: CapAuto,
 		Desc:     "上报「设计创意画布创建」事件组（已验证：三账号点亮，+300 分）",
 		run:      runCreateCanvas,
 	},
 	{
 		TaskCode: "expert_5",
+		Name:       "召唤 5 次专家",
+		Capability: CapAuto,
 		Desc:     "真实专家召唤+使用链 ×5（专家市场列表+真实 chat，已验证：三账号点亮）",
 		run:      runExpertUse,
 	},
 	{
 		TaskCode: "Expert_team_use_3",
+		Name:       "召唤 3 次专家团",
+		Capability: CapAuto,
 		Desc:     "真实专家团召唤+使用链 ×3（已验证：三账号点亮）",
 		run:      runExpertTeamUse,
 	},
 	{
 		TaskCode: "Hp_Appearance",
+		Name:       "和平精英主题",
+		Capability: CapAuto,
 		Desc:     "设置主题 API + 皮肤生效事件（已验证：两账号点亮）",
 		run:      runAppearance,
 	},
 	{
 		TaskCode: "skill_1",
+		Name:       "尝鲜热门技能",
+		Capability: CapAuto,
 		Desc:     "真实对话 + skill_info 技能加载事件（已验证：人杰2 点亮）",
 		run:      runSkillFresh,
 	},
 	{
 		TaskCode: "Expert_lighthouse",
+		Name:       "腾讯轻量云专家",
+		Capability: CapAuto,
 		Desc:     "真实轻量云专家召唤+使用链（chat 链带 has_expert，已验证：两账号点亮）",
 		run:      runExpertLighthouse,
 	},
 	{
 		TaskCode: "black_cat",
+		Name:       "夜猫子活动",
+		Capability: CapAuto,
 		Desc:     "夜猫子：23:00–08:00 窗口内 glm-5.2 对话补足（窗口外提示稍后再试）",
 		Attempt:  true,
 		run:      runBlackCat,
 	},
 	{
+		TaskCode: "skill_share", Name: "分享技能给好友", Capability: CapAuto,
+		Desc: "市场技能 → 创建 asset-share 渠道 → 上报 skill_share_channel_action → 回读领奖",
+		run:  runSkillShare,
+	},
+	{
+		TaskCode: "expert_use_maidehao", Name: "中国电商运营专家", Capability: CapAuto,
+		Desc: "指定专家 ex_GDl31WahyIH0（卖得好）召唤+使用链，上游活动下线会失效",
+		run:  runExpertByID("ex_GDl31WahyIH0", "1.0.1", "中国电商运营专家"),
+	},
+	{
+		TaskCode: "expert_use_douyinyin", Name: "抖音策略师", Capability: CapAuto,
+		Desc: "指定专家 ex_FbY5nlWTqDod（斗音音）召唤+使用链",
+		run:  runExpertByID("ex_FbY5nlWTqDod", "1.0.2", "抖音策略师"),
+	},
+	{
+		TaskCode: "expert_use_shangjia_xuanchuan", Name: "商家宣传页与海报设计师", Capability: CapAuto,
+		Desc: "指定专家 ex_Weo3x2EZuSDm（商家宣传设计师）召唤+使用链",
+		run:  runExpertByID("ex_Weo3x2EZuSDm", "1.6.0", "商家宣传页与海报设计师"),
+	},
+	{
+		TaskCode: "expert_use_bowangwang", Name: "直播电商教练", Capability: CapAuto,
+		Desc: "指定专家 ex_WZY136wV5aMt（播旺旺）召唤+使用链",
+		run:  runExpertByID("ex_WZY136wV5aMt", "1.0.2", "直播电商教练"),
+	},
+	{
+		TaskCode: "WorkBuddy_Valorant", Name: "无畏契约拼豆专家", Capability: CapAuto,
+		Desc: "指定专家 ex_xQHHD1u5Jkua（无畏契约拼豆专家）召唤+使用链",
+		run:  runExpertByID("ex_xQHHD1u5Jkua", "1.2.1", "无畏契约拼豆专家"),
+	},
+	{
 		TaskCode: "school_season",
+		Name:       "校园日活动",
+		Capability: CapAuto,
 		Desc:     "校园日（小程序口径）：accept → mini 对话+activityId 上报 → 领奖（+100c+5e）",
 		run:      runSchoolSeason,
 	},
 	{
 		TaskCode: "Sequential_Tasks_1",
+		Name:       "小程序对话",
+		Capability: CapAuto,
 		Desc:     "小程序首对话（小程序口径）：accept → mini 对话上报 → 领奖（+100c+5e）",
 		run:      runSequentialChat,
 	},
 	{
 		TaskCode: "Sequential_Tasks_2",
+		Name:       "小程序专家对话",
+		Capability: CapAuto,
 		Desc:     "小程序选专家对话（小程序口径）：市场专家 id → accept → expert_actual_use 上报 → 领奖（+200c+5e）",
 		run:      runMiniExpert,
 	},
 	{
 		TaskCode: "Sequential_Tasks_3",
+		Name:       "小程序对话 5 次",
+		Capability: CapAuto,
 		Desc:     "小程序五次对话（小程序口径）：accept → mini 对话上报 ×5（自动补差额）→ 领奖（+300c+5e）",
 		run:      runSequentialChat5,
 	},
 	{
 		TaskCode: "Sequential_Tasks_4",
+		Name:       "小程序定时任务",
+		Capability: CapAuto,
 		Desc:     "小程序定时任务（预留，每日零点解锁一环）：accept → 定时任务创建事件（PC 同源）→ 领奖（判据待解锁验证）",
 		run:      runSequentialAutomation,
 	},
 	{
 		TaskCode: "Sequential_Tasks_5",
+		Name:       "小程序 GLM-5.2",
+		Capability: CapAuto,
 		Desc:     "小程序使用 GLM5.2（预留）：accept → 带模型字段的 mini 对话上报 → 领奖（判据待解锁验证）",
 		run:      runSequentialModelChat,
 	},
 	{
 		TaskCode: "Sequential_Tasks_6",
+		Name:       "小程序对话 10 次",
+		Capability: CapAuto,
 		Desc:     "小程序十次对话（预留）：accept → mini 对话上报 ×target（自动补差额）→ 领奖",
 		run:      runSequentialChat10,
 	},
 	{
 		TaskCode: "Sequential_Tasks_7",
+		Name:       "PC 灵感功能",
+		Capability: CapAuto,
 		Desc:     "体验灵感功能（预留，疑 PC 口径 +500c+5e）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）",
 		run:      runSequentialPlaybook,
 	},
@@ -960,6 +1054,81 @@ func runSkillFresh(p *Panel, a *auth.Auth) (string, error) {
 // chat 链的 agent_task_created 需带 has_expert:true + expert_id（我们默认 false），
 // expert_actual_use 的 mode 为 "LOCAL"（非 craft）。id 固定为轻量云专家
 // ex_2cvvUZQhDyeJ；requestId 必须是真实 chat 的服务端 id。紫川/人杰2 实测点亮。
+// runExpertBySpec LOCAL 专家任务共用链：真实对话 + 召唤 + actual_use(mode:LOCAL)。
+// 轻量云、无畏契约与 expert_use_* 都走这条链，只是专家 ID/版本不同。
+func runExpertBySpec(p *Panel, a *auth.Auth, spec upstream.MarketExpert) (string, error) {
+	if spec.ExpertID == "" {
+		return "", fmt.Errorf("专家 ID 为空")
+	}
+	if experts, err := p.cfg.Upstream.MarketExpertList(a, "agent"); err == nil {
+		for _, e := range experts {
+			if e.ExpertID == spec.ExpertID {
+				spec = e
+				break
+			}
+		}
+	}
+	if err := p.cfg.Upstream.ReportDesktopEvent(a, upstream.DesktopExpertSummonSequence(spec)...); err != nil {
+		return "", fmt.Errorf("召唤链: %w", err)
+	}
+	conv, req, err := p.cfg.Upstream.DesktopChatWithExpert(a, spec.ExpertID)
+	if err != nil {
+		return "", fmt.Errorf("真实对话: %w", err)
+	}
+	events := upstream.DesktopChatSequence(conv, req, "msg-"+req[len(req)-8:], "fast-model", "fast-model")
+	for _, ev := range events {
+		if ev["eventCode"] == "agent_task_created" {
+			ev["has_expert"] = true
+			ev["expert_id"] = spec.ExpertID
+			ev["expert_name"] = spec.DisplayNameZH
+			ev["expert_industry_id"] = ""
+		}
+	}
+	events = append(events, upstream.DesktopExpertActualUseLocal(spec, conv, req))
+	events[len(events)-1]["type"] = ""
+	events[len(events)-1]["cost"] = 0
+	if err := p.cfg.Upstream.ReportDesktopEvent(a, events...); err != nil {
+		return "", fmt.Errorf("使用事件: %w", err)
+	}
+	return "已对「" + spec.DisplayNameZH + "」完成召唤+使用链（真实对话 requestId）", nil
+}
+
+// runExpertByID 生成指定专家 ID 的任务动作（expert_use_* / WorkBuddy_Valorant）。
+func runExpertByID(id, version, name string) func(p *Panel, a *auth.Auth) (string, error) {
+	return func(p *Panel, a *auth.Auth) (string, error) {
+		return runExpertBySpec(p, a, upstream.MarketExpert{
+			ExpertID: id, ExpertType: "agent",
+			DisplayNameZH: name, ProfessionZH: name, Version: version,
+		})
+	}
+}
+
+// runSkillShare 完成 skill_share：市场技能 → 创建 asset-share 渠道 → 上报渠道事件。
+func runSkillShare(p *Panel, a *auth.Auth) (string, error) {
+	skills, err := p.cfg.Upstream.MarketSkillList(a)
+	if err != nil {
+		return "", fmt.Errorf("技能市场列表: %w", err)
+	}
+	if len(skills) == 0 {
+		return "", fmt.Errorf("技能市场列表为空")
+	}
+	sk := skills[0]
+	ch, err := p.cfg.Upstream.CreateSkillShareChannel(a, sk.ID, sk.Name, sk.Description)
+	if err != nil {
+		return "", err
+	}
+	if err := p.cfg.Upstream.ReportDesktopEvent(a, upstream.DesktopEvent{
+		"eventCode": "skill_share_channel_action",
+		"skillId":   sk.ID, "skillName": sk.Name, "skillType": "market", "skillSource": "market",
+		"action": "wechat", "panelAction": "success", "panelType": "mini_program_card",
+		"isSuccessful": true, "cost": 0, "id": ch.ChannelID, "actionAt": time.Now().UnixMilli(),
+		"entry": "skill_detail", "status": "safe", "actionSuccessful": true,
+	}); err != nil {
+		return "", fmt.Errorf("分享事件上报: %w", err)
+	}
+	return "已创建技能分享渠道（" + sk.Name + "）并上报", nil
+}
+
 func runExpertLighthouse(p *Panel, a *auth.Auth) (string, error) {
 	const lhID = "ex_2cvvUZQhDyeJ"
 	lh := upstream.MarketExpert{
