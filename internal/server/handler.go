@@ -746,7 +746,12 @@ func (h *Handler) modelKnown(realm, model string, crossRealm bool) bool {
 		}
 		return false, true
 	}
-	if known, ok := inRealm(realm); !ok || known {
+	known, ok := inRealm(realm)
+	if !ok {
+		// 主域目录不可用（拉取失败/负缓存）：无法判定，放行交给旧路径。
+		return true
+	}
+	if known {
 		return true
 	}
 	if crossRealm {
@@ -754,7 +759,9 @@ func (h *Handler) modelKnown(realm, model string, crossRealm bool) bool {
 		if realm == "global" {
 			other = "cn"
 		}
-		if known, ok := inRealm(other); !ok || known {
+		// 另一域目录可用且命中才放行；另一域没有账号/目录不可用时，
+		// 以主域目录为准判不存在（否则未知模型会被误放行去试 11102）。
+		if k2, ok2 := inRealm(other); ok2 && k2 {
 			return true
 		}
 	}
