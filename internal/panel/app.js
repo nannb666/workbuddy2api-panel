@@ -1326,8 +1326,9 @@ $('accBody').addEventListener('click', async ev => {
 
 $('btnProbeAll').onclick = async () => {
   // 按当前表格顺序（排序 + 筛选后的行）提交，后端串行执行。
-  const uids = [...document.querySelectorAll('#accBody tr [data-uid]')]
-    .map(el => el.dataset.uid).filter(Boolean);
+  // 每行有 .nm/.pri/.conc 三个 [data-uid]，必须只取 .nm 并去重，否则会重复探活。
+  const uids = [...new Set([...document.querySelectorAll('#accBody tr .nm[data-uid]')]
+    .map(el => el.dataset.uid).filter(Boolean))];
   try {
     const r = await api('accounts/probe_all', { method: 'POST', body: JSON.stringify({ uids }) });
     toast('全部探活已开始（' + (r.total || uids.length) + ' 个号）', 'ok');

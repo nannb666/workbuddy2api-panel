@@ -125,7 +125,16 @@ func (p *Panel) probeAllStart(w http.ResponseWriter, r *http.Request) {
 		UIDs []string `json:"uids"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
-	uids := body.UIDs
+	// 去重（前端历史版本/手工调用可能传重复 uid），保持传入顺序。
+	uids := make([]string, 0, len(body.UIDs))
+	seen := make(map[string]bool, len(body.UIDs))
+	for _, uid := range body.UIDs {
+		if uid == "" || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		uids = append(uids, uid)
+	}
 	if len(uids) == 0 {
 		for _, st := range p.cfg.Pool.List() {
 			uids = append(uids, st.UID)
