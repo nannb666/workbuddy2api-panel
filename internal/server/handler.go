@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,8 @@ import (
 
 // Config handler 依赖。
 type Config struct {
+	// BlockedDumpDir 内容拦截最终 400 时的出站 body 落盘目录（空 = 不落盘）。
+	BlockedDumpDir string
 	Pool      *pool.Pool
 	Upstream  *upstream.Client
 	APIKey    string // 空 = 不鉴权（静态值；与 Live 同时给出时 Live 优先）
@@ -245,7 +248,7 @@ const ServiceName = "workbuddy2api"
 type Handler struct {
 	cfg     Config
 	mux     *http.ServeMux
-	degrade degradeGate
+	rescue rescueMemory
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
 	wafIP wafIPGate
@@ -1112,19 +1115,78 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	//   - passthrough / append 非降级期：透传客户端原始 system（append 则再插一条网关 system）。
 	// 降级裁决：append 在降级期退化为 replace（Rewrite(Degraded)）——append 带
 	// 指纹原文重试是确定性再撞墙，replace 是一次性最小抢救（issue #129 设计 §4）。
-	degradedApplied := false
+	// 系统提示词改写：custom/append 按配置改写；passthrough 真透传。
+	// 内容拦截不再有进程级降级态，改由下方 rescue 阶梯按 prompt 形状记忆处理。
 	livePrompt := h.loadLive()
 	if livePrompt.PromptMode == "custom" && livePrompt.PromptText != "" {
 		body = prompt.Rewrite(body, livePrompt.PromptText)
-	} else if livePrompt.PromptMode == "append" && livePrompt.PromptText != "" && !h.degrade.Active() {
+	} else if livePrompt.PromptMode == "append" && livePrompt.PromptText != "" {
 		body = prompt.Append(body, livePrompt.PromptText)
-	} else if (livePrompt.PromptMode == "passthrough" || livePrompt.PromptMode == "append") && h.degrade.Active() {
-		body = prompt.Rewrite(body, prompt.Degraded)
-		degradedApplied = true
 	}
 	// 首条消息必须是 system：上游通道校验会因首条 user/developer 直接拒绝。
-	// 这里只补行为约定，不做内容拦截降级，也不改 Degraded 的既有语义。
 	body = prompt.EnsureSystemFirst(body, prompt.ChannelFallback)
+
+	// 内容拦截抢救（rescue.go）：key 落在「EnsureSystemFirst 之后、任何改写之前」的原文上，
+	// 同一 prompt 形状（system + tools + model + mode）成功过的步骤会被记忆并回放。
+	rescueRealm := realm
+	if rescueRealm == "" {
+		rescueRealm = "cn"
+	}
+	rescueModel := bareModel
+	origBody := body
+	rescueKeyValue := ""
+	rescueKeyOf := func() string {
+		if rescueKeyValue == "" {
+			rescueKeyValue = rescueKey(origBody, rescueRealm, rescueModel, livePrompt.PromptMode, livePrompt.PromptText)
+		}
+		return rescueKeyValue
+	}
+	var rescueSteps []int
+	rescueStage, rescueAttempts := 0, 0
+	rescueRemembered, rescueInvalidated := false, false
+	if !h.rescue.empty() {
+		for _, step := range h.rescue.lookup(rescueKeyOf(), time.Now()) {
+			if transformed, ok := applyRescueStep(body, step); ok {
+				body = transformed
+				rescueSteps = append(rescueSteps, step)
+				rescueStage = step
+			}
+		}
+	}
+	if len(rescueSteps) > 0 {
+		rescueAttempts = 1
+		rescueRemembered = true
+		log.Printf("content rescue: replaying confirmed stage=%d", rescueStage)
+	}
+	learnRescue := func() {
+		if !rescueInvalidated && len(rescueSteps) > 0 {
+			h.rescue.remember(rescueKeyOf(), rescueSteps, time.Now())
+		}
+	}
+	// rescueBlocked 推进一层抢救；预算 3 次，独立于 MaxRotate。
+	rescueBlocked := func() bool {
+		if rescueRemembered {
+			h.rescue.forget(rescueKeyOf())
+			rescueInvalidated = true
+		}
+		if rescueKeyOf() == "" || rescueAttempts >= 3 {
+			return false
+		}
+		for rescueStage < 3 {
+			rescueStage++
+			if transformed, ok := applyRescueStep(body, rescueStage); ok {
+				body = transformed
+				rescueSteps = append(rescueSteps, rescueStage)
+				rescueAttempts++
+				log.Printf("content rescue: retry stage=%d attempt=%d model=%s", rescueStage, rescueAttempts, bareModel)
+				return true
+			}
+		}
+		return false
+	}
+	// 11-128 的两个额外抢救标记（只尝试一次）。
+	toolStripApplied := false
+	sanitizeRescueApplied := false
 
 	// outbound model 名重写为 bareModel（D6）：realm 前缀是网关侧路由协议，
 	// 上游不认前缀（global 账号也请求裸模型名）。裸名时 bareModel==peek.Model 恒等。
@@ -1366,14 +1428,41 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 降级重试同样退化为 replace——原文在场只会确定性再撞 400）。
 			// 第二次仍被拦（用户内容本身触发审核）→ 回内容防火墙错误（见下分支）。
 			// 内容问题非账号问题：applyErrorPolicy 不罚账号（见 ErrContentBlocked 分支）。
-			if kind == upstream.ErrContentBlocked && (h.loadLive().PromptMode == "passthrough" || h.loadLive().PromptMode == "append") && !degradedApplied {
-				h.degrade.Trigger()
-				body = prompt.Rewrite(body, prompt.Degraded)
-				degradedApplied = true
-				delete(tried, acct.UID) // 单账号池也能拿到重试机会（降级重试占一次名额）
+			// 11-128 第一层：出站指纹脱敏被关掉时，本次请求强制脱敏重试一次
+			// （只影响本次，不改全局开关）。
+			if kind == upstream.ErrContentBlocked && !sanitizeRescueApplied &&
+				!h.cfg.Upstream.SanitizeFingerprints.Load() {
+				if nb := upstream.PrepareBodyOpt(body, true); !bytes.Equal(nb, body) {
+					body = nb
+					sanitizeRescueApplied = true
+					delete(tried, acct.UID)
+					releaseHeld()
+					log.Printf("content-blocked: 出站指纹脱敏未开启，本次请求强制脱敏后重试一次")
+					i--
+					continue
+				}
+			}
+			// 内容拦截抢救阶梯：拆句 → 系统消息搬家 → 中性提示词，成功步骤会被记忆。
+			if kind == upstream.ErrContentBlocked && rescueBlocked() {
+				delete(tried, acct.UID) // 单账号池也能拿到重试机会
 				releaseHeld()
-				log.Printf("content-blocked (likely fingerprint false positive) -> degraded prompt retry")
+				i--
 				continue
+			}
+			// 最后一层：摘掉 tools[].function.description（DSH 工具描述里的品牌词
+			// 是 11-128 的常见真凶），schema/name 不动。
+			if kind == upstream.ErrContentBlocked && !toolStripApplied {
+				if nb, ok := upstream.StripToolDescriptions(body); ok {
+					body = nb
+					toolStripApplied = true
+					h.rescue.forget(rescueKeyOf())
+					rescueInvalidated = true
+					delete(tried, acct.UID)
+					releaseHeld()
+					log.Printf("content-blocked: 降级未生效，摘除 tools 描述后重试一次")
+					i--
+					continue
+				}
 			}
 			if kind == upstream.ErrContentBlocked {
 				// 内容命中网关内容防火墙：立即回客户端，**不轮转**——换任何账号都会撞同一
@@ -1386,6 +1475,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				if strings.TrimSpace(msg) == "" {
 					// 空 body 兜底：无上游原文可透传，保留可读分类文案（不编造原文）。
 					msg = "content blocked by upstream content firewall"
+				}
+				// 可选落盘：所有抢救层都失败时留一份出站 body，便于按时间戳对照排查。
+				if dumpPath := h.dumpBlockedBody(bareModel, "outbound", string(body), h.cfg.Upstream.SanitizeFingerprints.Load()); dumpPath != "" {
+					log.Printf("content-blocked: 已把出站请求体存到 %s（含 prompt 原文，注意隐私）", dumpPath)
 				}
 				writeOpenAIErrorHint(w, http.StatusBadRequest, "content_blocked", msg,
 					h.hintOf(upstream.ErrContentBlocked, string(respBody), bareModel, reqHasImage, uerr))
@@ -1494,6 +1587,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		// 上游已接受该 prompt 形状：记住这次生效的抢救步骤（若有）。
+		learnRescue()
 		// 成功判定与粘性绑定一律**延后到这一跳真正成功之后**（见下方流式/非流式分支）：
 		// 上游「200 已开流 + 一帧 error」是真实形态（6004 限流、内容拦截、审核），
 		// 此前在读第一帧之前就 NoteSuccess + 清 11102 负缓存 + 绑粘性 → 被限流的号

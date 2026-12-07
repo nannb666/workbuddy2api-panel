@@ -47,7 +47,7 @@ func (c *Client) MarketSkillList(a *auth.Auth) ([]MarketSkill, error) {
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("User-Agent", desktopUAFor(a))
 	req.Header.Set("X-Domain", "copilot.tencent.com")
 	req.Header.Set("X-Product", "SaaS")
 	if a.UID != "" {
@@ -127,7 +127,7 @@ func (c *Client) CreateSkillShareChannel(a *auth.Auth, skillID, name, desc strin
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("User-Agent", desktopUAFor(a))
 	req.Header.Set("X-Domain", "copilot.tencent.com")
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)

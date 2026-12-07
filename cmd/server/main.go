@@ -427,6 +427,7 @@ func main() {
 		ModelsHidden: cfg.Models.Hidden,
 		// 入站请求体上限与 11140 风控连坐暂停均为启动项（热改需重启）。
 		MaxPayloadBytes:     cfg.Server.MaxPayloadBytes,
+		BlockedDumpDir:      cfg.Upstream.BlockedDumpDir,
 		RestrictionHold:     time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
 		RestrictionContinue: cfg.Upstream.RestrictionContinue,
 		// 并发满等待参数（默认 30s / 100）。

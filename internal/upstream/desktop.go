@@ -39,9 +39,42 @@ import (
 const (
 	desktopReportPath    = "/v2/report"
 	desktopAppearanceSet = "/v2/user-asset/appearance/set"
-	// desktopUA 实测桌面客户端 UA（5.5.6 内嵌 CLI 2.137.1）。
-	desktopUA = "WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1"
+	// desktopUABrand 桌面客户端 UA 品牌段（5.12.3 内嵌 CLI 2.181.0）。
+	// 国内 WorkBuddy / 国际 workbuddy-ai，两段品牌一致。
+	desktopUABrand = "5.12.3"
 )
+
+// 5.12.3 官方构建指纹（releaseDate 来自 product.json 的 date，commit 来自同一文件）。
+// 国际值与 5.11.7 真机/构建包口径一致，但 5.12.3 完整国际包未取回，按构建包推断。
+const (
+	fingerprintReleaseDateCN int64 = 1796233798698 // 2026-12-02T17:49:58.698Z
+	fingerprintCommitCN            = "ecf7b820832c1ea9d8139651012fe64f67514636"
+	fingerprintReleaseDateGL int64 = 1796305487967 // 2026-12-03T13:44:47.967Z
+	fingerprintCommitGL            = "0c00400aa0ad242b3dee2db21d6260361b230804"
+)
+
+func fingerprintReleaseDate(a *auth.Auth) int64 {
+	if a != nil && a.IsGlobal() {
+		return fingerprintReleaseDateGL
+	}
+	return fingerprintReleaseDateCN
+}
+
+func fingerprintCommit(a *auth.Auth) string {
+	if a != nil && a.IsGlobal() {
+		return fingerprintCommitGL
+	}
+	return fingerprintCommitCN
+}
+
+// desktopUAFor 桌面端 UA：`<brand>/5.12.3 <brand>/5.12.3 CLI/2.181.0`。
+func desktopUAFor(a *auth.Auth) string {
+	brand := "WorkBuddy"
+	if a != nil && a.IsGlobal() {
+		brand = "workbuddy-ai"
+	}
+	return brand + "/" + desktopUABrand + " " + brand + "/" + desktopUABrand + " CLI/2.181.0"
+}
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
 func (c *Client) desktopBase(a *auth.Auth) string { return c.chatBase(a) }
@@ -66,15 +99,15 @@ func desktopFingerprint(a *auth.Auth) map[string]any {
 		"username":     a.Nickname,
 		"userNickname": a.Nickname,
 		"product":      "SaaS",
-		"releaseDate":  int64(1789036585355),
-		"commit":       "5f9692923c93033111c51ad7b003eb80204a9b75",
+		"releaseDate":  fingerprintReleaseDate(a),
+		"commit":       fingerprintCommit(a),
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
-		"ideVersion":   "5.5.6",
+		"ideVersion":   "5.12.3",
 		"machineId":    deriveID(a, "machine"),
 		"sessionId":    deriveID(a, "session"),
 		"extName":      "workbuddy-desktop",
-		"extVersion":   "5.5.6",
+		"extVersion":   "5.12.3",
 		"os":           "win32",
 		"arch":         "x64",
 		"osVersion":    "10.0.26220",
@@ -115,7 +148,8 @@ func (c *Client) ReportDesktopEvent(a *auth.Auth, events ...DesktopEvent) error 
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("User-Agent", desktopUAFor(a))
+	c.injectClientIdentityHeaders(req, a)
 	req.Header.Set("X-Domain", c.desktopBase(a))
 	req.Header.Set("X-Product", "SaaS")
 	req.Header.Set("X-Request-ID", deriveID(a, "req")+fmt.Sprintf("%d", time.Now().UnixNano()%1e6))
@@ -216,7 +250,8 @@ func (c *Client) SetAppearanceTheme(a *auth.Auth, resourceKey string) error {
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
-	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("User-Agent", desktopUAFor(a))
+	c.injectClientIdentityHeaders(req, a)
 	req.Header.Set("X-Product", "SaaS")
 	if a.UID != "" {
 		req.Header.Set("X-User-Id", a.UID)
@@ -393,7 +428,8 @@ func (c *Client) MarketExpertList(a *auth.Auth, expertType string) ([]MarketExpe
 	}
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("User-Agent", desktopUAFor(a))
+	c.injectClientIdentityHeaders(req, a)
 	req.Header.Set("X-Domain", c.chatBase(a))
 	req.Header.Set("X-Product", "SaaS")
 	if a.UID != "" {
@@ -441,7 +477,8 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 	h.Set("Authorization", "Bearer "+a.AccessTokenValue())
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "text/event-stream")
-	h.Set("User-Agent", desktopUA)
+	h.Set("User-Agent", desktopUAFor(a))
+	c.injectClientIdentityHeaders(req, a)
 	h.Set("X-Domain", c.chatBase(a))
 	h.Set("X-Product", "SaaS")
 	h.Set("X-User-Id", a.UID)
@@ -451,7 +488,7 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 	h.Set("X-Agent-Type", "main")
 	h.Set("X-IDE-Name", "WorkBuddy")
 	h.Set("X-IDE-Type", "WorkBuddy")
-	h.Set("X-IDE-Version", "5.5.6")
+	h.Set("X-IDE-Version", "5.12.3")
 	h.Set("x-codebuddy-request", "1")
 	if expertID != "" {
 		h.Set("X-Expert-Id", expertID)

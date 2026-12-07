@@ -97,6 +97,8 @@ func (c *Client) growthJSONMP(a *auth.Auth, method, path string, body any) (json
 		return nil, err
 	}
 	c.BillingHeaders(req, a)
+	// 桌面身份头不属于小程序口径：先撤再覆盖平台段。
+	c.dropClientIdentityHeaders(req)
 	req.Header.Set("X-Client-Platform", mpPlatform)
 	return c.doJSON(req, a)
 }
@@ -118,6 +120,7 @@ func (c *Client) ClaimRewardMP(a *auth.Auth, taskCode string) (credit, energy in
 		return 0, 0, err
 	}
 	c.BillingHeaders(req, a)
+	c.dropClientIdentityHeaders(req)
 	req.Header.Set("X-Client-Platform", mpPlatform)
 	data, err := c.doJSON(req, a)
 	if err != nil {

@@ -1505,16 +1505,20 @@ func TestStatusRequiresAuth(t *testing.T) {
 	}
 }
 
-// TestContentBlockedTriggersDegradedRetry passthrough 模式下首请求 400（11128 文案）
-// → 降级重试（Degraded）→ 200，客户端无感。验证第二次出站 body 为 Degraded。
-func TestContentBlockedTriggersDegradedRetry(t *testing.T) {
-	// 记录每次出站请求体，断言第二次为 Degraded 文本。
+// TestContentBlockedRescueLadder passthrough 下首请求 400（11-128）→ 抢救阶梯推进
+// （系统消息搬家，原文保留进首条 user、system 换 Degraded）→ 200；且不再有进程级
+// 降级态：另一个 prompt 形状的请求仍按原文发出。
+func TestContentBlockedRescueLadder(t *testing.T) {
 	var bodies [][]byte
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			// 模型目录探测不算业务调用：直接 404，让目录校验走「无法判定→放行」。
+			if strings.Contains(r.URL.Path, "models") {
+				return &http.Response{StatusCode: 404, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"error":"no model list"}`))}, nil
+			}
 			raw, _ := io.ReadAll(r.Body)
 			bodies = append(bodies, raw)
-			// 首次（body 含原始 system）返回 400 内容拦截；后续返回 200。
 			if len(bodies) == 1 {
 				return &http.Response{
 					StatusCode: 400,
@@ -1530,53 +1534,37 @@ func TestContentBlockedTriggersDegradedRetry(t *testing.T) {
 		})},
 		ChatBaseCN: "https://fake.example",
 	}
+	up.SanitizeFingerprints.Store(true) // 与生产默认一致：脱敏开着，走抢救阶梯而不是强制脱敏分支
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
 	h := NewHandler(Config{Pool: p, Upstream: up, PromptMode: "passthrough"})
 
-	req := httptest.NewRequest("POST", "/v1/chat/completions",
-		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"system","content":"原始指纹"},{"role":"user","content":"hi"}]}`))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s (want 200 after degraded retry)", rec.Code, rec.Body)
-	}
-	if len(bodies) != 2 {
-		t.Fatalf("want 2 upstream calls (first 400 + retry), got %d", len(bodies))
-	}
-	// 第二次出站 body 的 messages 头部 system 内容应为 Degraded 文本。
-	if !strings.Contains(string(bodies[1]), prompt.Degraded) {
-		t.Errorf("second body should contain Degraded prompt: %s", bodies[1])
-	}
-	if strings.Contains(string(bodies[1]), "原始指纹") {
-		t.Errorf("second body should not contain original system: %s", bodies[1])
-	}
-}
-
-// TestContentBlockedStickyDegraded 降级后新请求直达 Degraded（不再先撞 400）。
-func TestContentBlockedStickyDegraded(t *testing.T) {
-	var firstCall bool
-	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		if !firstCall {
-			firstCall = true
-			return 400, `{"code":"11-128","msg":"blocked by security policy"}`, false
-		}
-		return 200, sseOK, true
-	})
-	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
-	h := NewHandler(Config{Pool: p, Upstream: up, PromptMode: "passthrough"})
-
-	// 首请求触发降级 → 200。
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
-		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"system","content":"x"},{"role":"user","content":"hi"}]}`)))
+		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"system","content":"原始指纹"},{"role":"user","content":"hi"}]}`)))
 	if rec.Code != 200 {
-		t.Fatalf("first req code=%d", rec.Code)
+		t.Fatalf("code=%d body=%s (want 200 after rescue)", rec.Code, rec.Body)
 	}
-	// 降级粘性：新请求 Active()=true，body 已被 Rewrite(Degraded)，上游首字节即 200。
-	// 但 fake 上游只对 firstCall 返回 400，之后都 200，无法区分"直达"与"重试"。
-	// 用 degrade.Active() 直接断言粘性生效。
-	if !h.degrade.Active() {
-		t.Fatal("degrade should be active after trigger")
+	if len(bodies) != 2 {
+		t.Fatalf("want 2 upstream calls (first 400 + rescue retry), got %d", len(bodies))
+	}
+	// 搬家层：原文保留进首条 user，system 换 Degraded（不丢客户端提示词）。
+	if !strings.Contains(string(bodies[1]), prompt.Degraded) {
+		t.Errorf("rescue body should contain Degraded system: %s", bodies[1])
+	}
+	if !strings.Contains(string(bodies[1]), "原始指纹") {
+		t.Errorf("rescue body should keep original text in user message: %s", bodies[1])
+	}
+
+	// 无进程级降级：另一个 system 形状的请求仍按原文发出（只多了一次成功调用）。
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[{"role":"system","content":"另一段系统提示"},{"role":"user","content":"hi"}]}`)))
+	if rec2.Code != 200 {
+		t.Fatalf("second req code=%d", rec2.Code)
+	}
+	last := bodies[len(bodies)-1]
+	if !strings.Contains(string(last), "另一段系统提示") {
+		t.Errorf("second prompt shape must be sent as-is (no global degrade): %s", last)
 	}
 }
 
@@ -1616,9 +1604,8 @@ func TestContentBlockedCustomModeDoesNotDegrade(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gateway_hint") {
 		t.Errorf("content_blocked should carry gateway_hint: %s", rec.Body.String())
 	}
-	if h.degrade.Active() {
-		t.Error("degrade should NOT be active in custom mode")
-	}
+	// 不再有进程级降级态：custom 模式只走抢救阶梯（此处假上游恒 400 → 最终 400）。
+
 }
 
 // TestContentBlockedDoesNotPenalizeAccount ErrContentBlocked 不罚账号（无冷却/熔断/NoteError）。

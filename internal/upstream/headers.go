@@ -16,10 +16,10 @@ const (
 	// defaultClientVersion 出站 WorkBuddy 客户端版本段（UA 的 `WorkBuddy/<ver>` 与
 	// 白名单头组的 X-IDE-Version）。对齐官方 WorkBuddy Desktop 分发包版本（5.5.4）。
 	// config upstream.client_version 可覆盖（空 = 内置默认）。
-	defaultClientVersion = "5.5.4"
+	defaultClientVersion = "5.12.3"
 	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方内置 CLI（2.137.1）。
 	// config upstream.cli_version 可覆盖（空 = 内置默认）。
-	defaultCliVersion = "2.137.1"
+	defaultCliVersion = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
@@ -59,11 +59,11 @@ func (c *Client) cliVersion() string {
 // global 账号送错平台段（`WorkBuddy` 非 `WorkBuddy AI`）可能触发上游 403 code 11140
 // "request illegal" 风控。官方无任何 UA 随机化，故默认确定性。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
-	platform := "WorkBuddy"
+	brand := "WorkBuddy"
 	if a != nil && a.IsGlobal() {
-		platform = "WorkBuddy AI"
+		brand = "workbuddy-ai"
 	}
-	return "WorkBuddy/" + c.clientVersion() + " " + platform + "/" + c.clientVersion() + " CLI/" + c.cliVersion()
+	return brand + "/" + c.clientVersion() + " " + brand + "/" + c.clientVersion() + " CLI/" + c.cliVersion()
 }
 
 // defaultWorkBuddyUA 返回 CN 形态的默认 UA（默认账号形态即 CN，零回归兼容既有调用/测试）。
@@ -182,6 +182,50 @@ func (c *Client) injectAccountStableHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("X-Session-ID", deriveAccountStableID(a.UID, "session"))
 }
 
+// injectClientIdentityHeaders 注入 5.11+ 桌面端 origin 层的三个身份头。
+// 官方语义：X-Client-Version=桌面版本、X-Client-Platform=运行平台、X-Client-Product=产品名
+// （国内 WorkBuddy / 国际 workbuddy-ai）。小程序口径必须先 drop 再覆盖。
+func (c *Client) injectClientIdentityHeaders(req *http.Request, a *auth.Auth) {
+	if a == nil {
+		return
+	}
+	req.Header.Set("X-Client-Version", c.clientVersion())
+	req.Header.Set("X-Client-Platform", "windows")
+	product := "WorkBuddy"
+	if a.IsGlobal() {
+		product = "workbuddy-ai"
+	}
+	req.Header.Set("X-Client-Product", product)
+}
+
+// dropClientIdentityHeaders 撤掉三头，供小程序口径使用（真机小程序不发桌面身份头）。
+func (c *Client) dropClientIdentityHeaders(req *http.Request) {
+	req.Header.Del("X-Client-Version")
+	req.Header.Del("X-Client-Platform")
+	req.Header.Del("X-Client-Product")
+}
+
+// injectAgentHeaders chat 的 agent 身份头（桌面端本地 agent 会话）。
+func (c *Client) injectAgentHeaders(req *http.Request) {
+	req.Header.Set("X-Agent-Intent", "craft")
+	req.Header.Set("X-Agent-Type", "main")
+	req.Header.Set("X-Agent-Runtime", "local-agent")
+}
+
+// injectStainlessHeaders 官方 SDK 7.39.0 自动带的 8 个 X-Stainless-* 头。
+// 一旦发送就必须与 SDK/运行时版本一致（发错比不发更容易被识别为伪造）。
+func (c *Client) injectStainlessHeaders(req *http.Request) {
+	h := req.Header
+	h.Set("X-Stainless-Retry-Count", "0")
+	h.Set("X-Stainless-Timeout", "1200")
+	h.Set("X-Stainless-Lang", "js")
+	h.Set("X-Stainless-Package-Version", "7.39.0")
+	h.Set("X-Stainless-OS", "Windows")
+	h.Set("X-Stainless-Arch", "x64")
+	h.Set("X-Stainless-Runtime", "node")
+	h.Set("X-Stainless-Runtime-Version", "v22.21.1")
+}
+
 // CommonHeaders 设置所有 API 共享的请求头。
 func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Content-Type", "application/json")
@@ -202,6 +246,8 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	// injectAccountStableHeaders）。注入在 CommonHeaders——chat 经 ChatHeaders
 	// 叠加 CommonHeaders 天然继承；billing 域另行注入，全出站覆盖。
 	c.injectAccountStableHeaders(req, a)
+	// 5.11+ 桌面端身份头（X-Client-*）：所有第一方请求都带。
+	c.injectClientIdentityHeaders(req, a)
 }
 
 // acceptLanguageFor 按账号 realm 返回 Accept-Language：global → en-US，cn → zh-CN。
@@ -236,8 +282,10 @@ type ChatMeta struct {
 // meta 为会话头族元数据（纯新增，不改既有头），见 injectConversationHeaders。
 func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
 	c.CommonHeaders(req, a)
-	// chat 流式 Accept 覆盖 CommonHeaders 的非流式默认（D6）。
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	// chat 的 Accept 对齐官方 SDK 默认（application/json），不再写 event-stream。
+	req.Header.Set("Accept", "application/json")
+	c.injectAgentHeaders(req)
+	c.injectStainlessHeaders(req)
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
 	// （见 auth.AccessTokenValue 注释）。
 	if at := a.AccessTokenValue(); at != "" {
@@ -423,6 +471,7 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	c.injectCodeBuddyRequest(req)
+	c.injectClientIdentityHeaders(req, a)
 	// Accept-Language 按 realm 切（D5，billing 域未走 CommonHeaders，单独注入）。
 	req.Header.Set("Accept-Language", acceptLanguageFor(a))
 	if c != nil && c.Options().UserAgent != "" {

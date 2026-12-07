@@ -62,6 +62,10 @@
 > | **选号优先取代快过期开关** | 设置页「快过期积分优先」开关（`pool.prefer_expiring`）重构为「选号优先」单字段下拉 + 方向下拉：快过期积分 / 剩余比例 / 剩余积分 / 久未使用，默认快过期降序。语义由「权重 ×3」改为「档位优先」：先按选中字段把所有候选分档、只保留最优档，同档内再走成本分层 + 加权随机；方向可选升序/降序。旧配置 `prefer_expiring` 仍可读（true→快过期降序，false→关闭），新配置只写 `pool.prefer`。 |
 > | **主页默认积分降序** | 账号池表头排序的默认状态（新装 / 清除排序 / 三态取消）统一改为「积分降序」，不再回落后端顺序；排序状态仍落库 `panel.account_sort`。 |
 > | **出口下拉显示代理占用数** | 账号池「出口」下拉的固定代理选项补上已用账号数：`固定：德国 http(1)`，口径与代理池 `bound_count` 一致（只算账号级 fixed 绑定，realm 默认出口不计，0 也显示）；改完绑定立即本地重算，不用等下一轮轮询。realm 默认出口下拉不显示计数。 |
+> | **5.12.3 指纹升级** | 客户端版本 5.5.4 → 5.12.3、内置 CLI 2.137.1 → 2.181.0、国际版 UA 品牌段 `WorkBuddy AI` → `workbuddy-ai`；桌面上报 releaseDate/commit/ideVersion/extVersion 按域对齐 5.12.3；新增 `X-Client-Version/Platform/Product`、`X-Agent-Intent/Type/Runtime`、`X-Stainless-*`（SDK 7.39.0）；chat 出站补 `cache_retention`、`extra_vars.harnessMetadata`、`extra_vars.initiator`。依据 `WorkBuddy-5.12.3-RE/REPORT.md`。 |
+> | **内容拦截抢救阶梯** | 删除进程级 `degradeGate`（一触发就锁到次日 0 点、全进程 passthrough 被换中性提示词）；改为按请求的抢救阶梯：拆 system 句 → system 原文搬进首条 user → 中性提示词 → 摘 `tools[].function.description`，成功步骤按 prompt 形状记忆 30 分钟并回放；抢救预算独立于 MaxRotate；可选 `upstream.blocked_dump_dir` 落盘最终 400 的出站 body。 |
+> | **官方 5.12.3 提示词** | 从 5.12.3 客户端 `product.json` 抽出 `cli-agent-prompt`（21611 字，含模板变量）存为 `internal/prompt/official-5.12.3.md`，默认不启用；需要 `prompt.mode=custom` + `prompt.file` 指向它时才生效，`defaultprompt.md` 保持不变。 |
+> | **模型目录预校验** | 请求的模型不在 `/v1/models` 名单里时直接返回 404 `model_not_found`（`invalid_request_error`、`param=model`），不再逐号去试上游 11102，也不把拼错的模型名写进账号级模型负缓存、显示在「模型锁池」里。 |
 > | **运维能力最终移除** | 本轮曾接线 budget / metrics / admin tasks / admin audit / alerting / watchdog，随后按要求整体删除前后端；余额趋势侧边栏、「版本与更新」卡片与 updater 一并移除。 |
 >
 > 镜像：`ghcr.io/nannb666/wb2api-panel:latest`（GitHub Actions 自动构建，多架构 amd64/arm64，公开可拉）。

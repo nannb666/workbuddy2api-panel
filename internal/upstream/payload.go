@@ -176,6 +176,10 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 	// DeepSeek 多轮一致性：assistant 消息带 reasoning 痕迹时回填 reasoning_content
 	// （requiresReasoningContentOnAssistantMessages，见 thinking.go）。
 	backfillReasoningContent(obj)
+	// 5.12.3 / CLI 2.181.0 的官方出站字段（对未显式传的请求补齐）。
+	injectCacheRetention(obj)
+	injectHarnessMetadata(obj)
+	injectInitiator(obj)
 	if sanitize {
 		if msgs, ok := obj["messages"].([]any); ok {
 			sanitizeMessages(msgs)
@@ -187,6 +191,70 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 		return src
 	}
 	return out
+}
+
+// harnessVersion CLI 版本（与 upstream 默认 CLI 版本保持一致）。
+const harnessVersion = "2.181.0"
+
+// injectCacheRetention 官方 CLI 2.176+ 对未显式传 cache_retention 的请求补 "long"。
+// 显式值（含 "short"/"none"）原样保留。
+func injectCacheRetention(obj map[string]any) {
+	if _, ok := obj["cache_retention"]; ok {
+		return
+	}
+	obj["cache_retention"] = "long"
+}
+
+// injectHarnessMetadata 官方 CLI 2.176+ 对带 messages 的请求写
+// extra_vars.harnessMetadata（JSON 字符串形态，与客户端一致）。
+func injectHarnessMetadata(obj map[string]any) {
+	if _, ok := obj["messages"]; !ok {
+		return
+	}
+	ev, _ := obj["extra_vars"].(map[string]any)
+	if ev == nil {
+		ev = map[string]any{}
+	}
+	if _, ok := ev["harnessMetadata"]; ok {
+		return
+	}
+	meta := map[string]any{
+		"schemaVersion":  1,
+		"harnessVersion": harnessVersion,
+		"stepIndex":      0,
+		"agent":          map[string]any{"depth": 0},
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return
+	}
+	ev["harnessMetadata"] = string(raw)
+	obj["extra_vars"] = ev
+}
+
+// injectInitiator 官方 CLI 2.176+：末尾消息 role=user 时写 extra_vars.initiator="user"，
+// 其他角色不写。显式值优先。
+func injectInitiator(obj map[string]any) {
+	msgs, ok := obj["messages"].([]any)
+	if !ok || len(msgs) == 0 {
+		return
+	}
+	last, ok := msgs[len(msgs)-1].(map[string]any)
+	if !ok {
+		return
+	}
+	if role, _ := last["role"].(string); role != "user" {
+		return
+	}
+	ev, _ := obj["extra_vars"].(map[string]any)
+	if ev == nil {
+		ev = map[string]any{}
+	}
+	if _, ok := ev["initiator"]; ok {
+		return
+	}
+	ev["initiator"] = "user"
+	obj["extra_vars"] = ev
 }
 
 // translateMaxCompletionTokens 把 OpenAI 别名 max_completion_tokens 翻译为上游

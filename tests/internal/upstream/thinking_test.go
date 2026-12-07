@@ -273,7 +273,8 @@ func TestInjectThinkingSkipNonDeepSeek(t *testing.T) {
 			// 非 deepseek 不得新增 thinking 相关字段；允许的既有新增字段：
 			// stream（强制流式）+ stream_options（D7 include_usage）+ max_tokens
 			// （目录 max_output_tokens 补缺省额度）。
-			allowedNew := map[string]bool{"stream": true, "stream_options": true, "max_tokens": true}
+			allowedNew := map[string]bool{"stream": true, "stream_options": true, "max_tokens": true,
+				"cache_retention": true, "extra_vars": true}
 			if len(got) > len(in)+len(allowedNew) {
 				for k := range got {
 					if _, had := in[k]; !had && !allowedNew[k] {

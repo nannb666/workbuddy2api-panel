@@ -207,6 +207,8 @@ type Config struct {
 		DeviceToken string `json:"device_token"`
 		// DeviceTokenFile device token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 		DeviceTokenFile string `json:"device_token_file"`
+		// BlockedDumpDir 内容拦截最终 400 时的出站 body 落盘目录（空 = 不落盘，含 prompt 原文）。
+		BlockedDumpDir string `json:"blocked_dump_dir,omitempty"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
 		// RestrictionHoldSeconds 11140 风控连坐的全池暂停时长（秒），缺省 1800。
