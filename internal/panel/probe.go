@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -66,7 +67,9 @@ func (p *Panel) probeOne(uid string) ProbeResult {
 		return res
 	}
 	res.Nickname = a.Nickname
-	_, _, err := p.cfg.Upstream.UserResource(a)
+	// 与「余额」按钮同接口：探活顺便把积分/到期桶写回池内，避免再点一次余额。
+	remain, total, expiring, earliestAt, earliestRemaining, buckets, err :=
+		p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
 		if errStatus(err) == http.StatusUnauthorized {
 			p.cfg.Pool.Disable(uid, "401 unauthorized (probe)")
@@ -77,6 +80,14 @@ func (p *Panel) probeOne(uid string) ProbeResult {
 		res.Message = "探活失败：" + err.Error()
 		return res
 	}
+	p.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
+		Remain:            remain,
+		Total:             total,
+		Expiring:          expiring,
+		EarliestAt:        earliestAt,
+		EarliestRemaining: earliestRemaining,
+		ExpiryBuckets:     poolExpiryBuckets(buckets),
+	})
 	disabled, reason := p.cfg.Pool.DisabledReason(uid)
 	switch {
 	case disabled && probeAutoReason(reason):
