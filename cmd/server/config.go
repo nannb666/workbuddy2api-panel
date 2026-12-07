@@ -259,6 +259,10 @@ type Config struct {
 		// KeepRecentRounds 只保留最近 N 轮对话（一轮=一条 user 消息及其回复）；
 		// 0 = 不裁剪（默认）。system 消息永不删除。面板保存后热生效。
 		KeepRecentRounds int `json:"keep_recent_rounds"`
+		// Fallback 首条消息不是 system 时补什么：false（默认）= 一句中性英文；
+		// true = 补网关内置 defaultprompt.md（与其它 workbuddy2api 分支一致）。
+		// 只在 passthrough/append 生效；custom 模式本就以网关提示词开头。
+		Fallback bool `json:"fallback"`
 	} `json:"prompt"`
 
 	// PromptText 解析后的系统提示词文本（custom/append 模式使用）。

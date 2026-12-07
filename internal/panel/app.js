@@ -637,6 +637,7 @@ function renderAccounts(list) {
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>') +
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
+        '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
@@ -734,7 +735,7 @@ function renderModelLocks(rows) {
   if (!tb) return;
   const note = $('mlNote');
   if (!rows || !rows.length) {
-    tb.innerHTML = '<tr><td colspan="8"><div class="empty">当前没有模型级限流 —— 所有模型均可选</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="9"><div class="empty">当前没有模型级限流 —— 所有模型均可选</div></td></tr>';
     if (note) note.textContent = '';
     return;
   }
@@ -755,6 +756,7 @@ function renderModelLocks(rows) {
       '<td class="num">' + left(r.unlock_at || r.fully_unlock_at) + '</td>' +
       '<td class="num">' + left(r.fully_unlock_at) + '</td>' +
       '<td>' + (r.reason ? '<div class="note">' + esc(r.reason) + '</div>' : '—') + '</td>' +
+      '<td class="c-acts"><button class="xs ghost" data-ml-unlock="' + esc(r.model) + '">解除</button></td>' +
       '</tr>';
   }).join('');
   if (note) {
@@ -762,6 +764,20 @@ function renderModelLocks(rows) {
     note.textContent = bad ? bad + ' 个模型整池不可用' : rows.length + ' 个模型部分限流';
   }
 }
+
+$('mlBody').addEventListener('click', async ev => {
+  const b = ev.target.closest('button[data-ml-unlock]');
+  if (!b) return;
+  const model = b.dataset.mlUnlock;
+  if (!confirm('解除模型「' + model + '」在所有账号上的封锁？下一次请求会立即重试。')) return;
+  b.disabled = true;
+  try {
+    const r = await api('model_locks/unlock', { method: 'POST', body: JSON.stringify({ model }) });
+    toast('已解除 ' + (r.cleared || 0) + ' 个账号的锁', 'ok');
+    loadOverview(true);
+  } catch (e) { toast(e.message, 'err'); }
+  finally { b.disabled = false; }
+});
 
 async function loadOverview(quiet) {
   try {
@@ -1279,6 +1295,10 @@ $('accBody').addEventListener('click', async ev => {
     if (a === 'checkin') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/checkin', { method: 'POST' });
       toast('签到完成' + (r.credits != null ? '，积分 ' + r.credits + (r.credits_total > 0 ? '/' + r.credits_total : '') : '') + (r.checkin_message ? '（' + r.checkin_message + '）' : ''), 'ok');
+    } else if (a === 'probe') {
+      const r = await api('accounts/' + encodeURIComponent(u) + '/probe', { method: 'POST' });
+      const pr = r.result || {};
+      toast('探活 ' + (pr.status === 'ok' ? '通过' : pr.status === '401' ? '401' : '失败') + (pr.message ? '：' + pr.message : ''), pr.status === 'ok' ? 'ok' : 'err');
     } else if (a === 'balance') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/balance', { method: 'POST' });
       toast('余额已更新：' + r.credits + (r.credits_total > 0 ? ' / ' + r.credits_total : ''), 'ok');
@@ -1304,6 +1324,38 @@ $('accBody').addEventListener('click', async ev => {
   finally { b.disabled = false; loadOverview(true); }
 });
 
+$('btnProbeAll').onclick = async () => {
+  // 按当前表格顺序（排序 + 筛选后的行）提交，后端串行执行。
+  const uids = [...document.querySelectorAll('#accBody tr [data-uid]')]
+    .map(el => el.dataset.uid).filter(Boolean);
+  try {
+    const r = await api('accounts/probe_all', { method: 'POST', body: JSON.stringify({ uids }) });
+    toast('全部探活已开始（' + (r.total || uids.length) + ' 个号）', 'ok');
+    showProbeBox(true);
+    pollProbeAll();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('probeClose').onclick = () => showProbeBox(false);
+let probeTimer = null;
+function showProbeBox(on) { const b = $('probeBox'); if (b) b.hidden = !on; }
+function renderProbeAll(st) {
+  const list = $('probeList'), note = $('probeNote');
+  if (!list) return;
+  const items = st.items || [];
+  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + (st.done || 0) + ' / ' + (st.total || 0);
+  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
+    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : 'bad') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
+    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+}
+async function pollProbeAll() {
+  clearTimeout(probeTimer);
+  try {
+    const st = await api('accounts/probe_all/status');
+    renderProbeAll(st);
+    if (st.running) { probeTimer = setTimeout(pollProbeAll, 1000); }
+    else { loadOverview(true); toast('全部探活完成：' + (st.done || 0) + ' 个号', 'ok'); }
+  } catch (e) { toast(e.message, 'err'); }
+}
 $('btnCheckinAll').onclick = async () => {
   try { await api('checkin_all', { method: 'POST' }); toast('全部签到已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
@@ -1892,7 +1944,7 @@ const CFG_MAP = {
   ttl: ['session_sticky', 'ttl'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
-  prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'],
+  prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'], prompt_fallback: ['prompt', 'fallback'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
   request_client_info: ['logging', 'request_client_info'],

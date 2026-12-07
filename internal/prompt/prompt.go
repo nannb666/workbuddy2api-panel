@@ -51,6 +51,10 @@ var errPromptTooLarge = errors.New("prompt file too large (limit 1 MiB)")
 // errPromptNotRegular 提示词路径不是普通文件（目录/设备/FIFO）。
 var errPromptNotRegular = errors.New("prompt file is not a regular file")
 
+// DefaultPrompt 返回内置默认提示词（defaultprompt.md）原文。
+// passthrough 模式在 prompt.fallback=true 时用它替代 ChannelFallback。
+func DefaultPrompt() string { return defaultPrompt }
+
 // Degraded 降级提示词：误报处理用，刻意极简中性。
 //
 // 触发场景：passthrough 模式下请求被上游内容策略拦截（HTTP 400 + 审核文案），

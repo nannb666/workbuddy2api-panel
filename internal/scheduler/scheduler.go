@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -679,6 +680,11 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 			remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 			if err != nil {
 				log.Printf("balance %s: %v", logfmt.Label(uid, a.Nickname), err)
+				// 401：token 被上游拒绝，禁用等人工重登（不再每 5 分钟刷一遍日志）。
+				var ue *upstream.Error
+				if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
+					s.cfg.Pool.Disable(uid, "401 unauthorized (billing)")
+				}
 				return
 			}
 			s.cfg.Pool.ReenableIfCredits(uid, remain, total)

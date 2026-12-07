@@ -241,6 +241,9 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	p.cfg.Pool.Add(a)
 	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
 	p.StartNewAccountTasks(acct.UID)
+	// 登录完成即自动探活：新 token 正常的话顺手解除 401/12153 的自动禁用，
+	// 不需要用户再手点一次「探活」。
+	p.autoProbe(acct.UID)
 
 	// 顺带签到 + 余额刷新（幂等；失败不影响登录结果，只体现在返回字段里）。
 	// realm 分支：CN 走 DailyCheckin；global 无 CN 签到体系，改为注册激活 + trial 领取

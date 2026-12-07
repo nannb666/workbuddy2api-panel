@@ -29,6 +29,8 @@ type Snapshot struct {
 	// PromptMode / PromptText 提示词模式与文本（custom/append 使用）。
 	PromptMode string
 	PromptText string
+	// PromptFallback 首条非 system 时补 defaultprompt.md（false = 一句中性英文）。
+	PromptFallback bool
 	// MaxPayloadBytes 入站请求体上限；RestrictionHold 11140 连坐暂停时长。
 	MaxPayloadBytes int64
 	RestrictionHold time.Duration

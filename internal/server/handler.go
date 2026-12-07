@@ -63,6 +63,8 @@ type Config struct {
 	PromptMode string
 	// PromptText custom 模式下注入的系统提示词文本（来自 config.PromptText）。
 	PromptText string
+	// PromptFallback 首条非 system 时补 defaultprompt.md（false = 一句中性英文）。
+	PromptFallback bool
 
 	// GlobalEnabled global realm 路由开关（config global.enabled，缺省 true）。
 	// handler 侧第三道闸（与 main 注入 auth 开关、upstream.GlobalEnabled 呼应）：
@@ -120,6 +122,7 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		HiddenModels:          livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
 		PromptMode:            h.cfg.PromptMode,
 		PromptText:            h.cfg.PromptText,
+		PromptFallback:        h.cfg.PromptFallback,
 		MaxPayloadBytes:       h.cfg.MaxPayloadBytes,
 		RestrictionHold:       h.cfg.RestrictionHold,
 		RestrictionContinue:   h.cfg.RestrictionContinue,
@@ -1124,7 +1127,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		body = prompt.Append(body, livePrompt.PromptText)
 	}
 	// 首条消息必须是 system：上游通道校验会因首条 user/developer 直接拒绝。
-	body = prompt.EnsureSystemFirst(body, prompt.ChannelFallback)
+	// 兜底文本：默认一句中性英文；prompt.fallback=true 时补网关 defaultprompt.md
+	// （与其它 workbuddy2api 分支口径一致，客户端完全没带 system 时行为更像官方 CLI）。
+	fallbackText := prompt.ChannelFallback
+	if livePrompt.PromptFallback {
+		fallbackText = prompt.DefaultPrompt()
+	}
+	body = prompt.EnsureSystemFirst(body, fallbackText)
 
 	// 内容拦截抢救（rescue.go）：key 落在「EnsureSystemFirst 之后、任何改写之前」的原文上，
 	// 同一 prompt 形状（system + tools + model + mode）成功过的步骤会被记忆并回放。
@@ -1334,8 +1343,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if err := h.cfg.Upstream.RefreshToken(acct); err != nil {
 				lastErr = err
 				var ue *upstream.Error
-				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead {
-					h.cfg.Pool.Disable(acct.UID, "refresh session dead")
+				if errors.As(err, &ue) && (ue.Kind == upstream.ErrSessionDead || ue.Kind == upstream.ErrUnauthorized) {
+					h.cfg.Pool.Disable(acct.UID, "refresh session dead/401")
 				} else {
 					h.cfg.Pool.NoteError(acct.UID)
 				}
@@ -2017,6 +2026,10 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
+	case upstream.ErrUnauthorized:
+		// 401：上游直接拒绝该 token（含 APISIX HTML 401）。禁用等人工重登，
+		// 避免继续拿死 token 轮转、刷错误日志与失败计数。
+		h.cfg.Pool.Disable(uid, "401 unauthorized (re-login required)")
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。

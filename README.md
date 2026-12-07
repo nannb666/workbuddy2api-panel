@@ -62,6 +62,9 @@
 > | **选号优先取代快过期开关** | 设置页「快过期积分优先」开关（`pool.prefer_expiring`）重构为「选号优先」单字段下拉 + 方向下拉：快过期积分 / 剩余比例 / 剩余积分 / 久未使用，默认快过期降序。语义由「权重 ×3」改为「档位优先」：先按选中字段把所有候选分档、只保留最优档，同档内再走成本分层 + 加权随机；方向可选升序/降序。旧配置 `prefer_expiring` 仍可读（true→快过期降序，false→关闭），新配置只写 `pool.prefer`。 |
 > | **主页默认积分降序** | 账号池表头排序的默认状态（新装 / 清除排序 / 三态取消）统一改为「积分降序」，不再回落后端顺序；排序状态仍落库 `panel.account_sort`。 |
 > | **出口下拉显示代理占用数** | 账号池「出口」下拉的固定代理选项补上已用账号数：`固定：德国 http(1)`，口径与代理池 `bound_count` 一致（只算账号级 fixed 绑定，realm 默认出口不计，0 也显示）；改完绑定立即本地重算，不用等下一轮轮询。realm 默认出口下拉不显示计数。 |
+> | **账号探活 + 401 自动禁用** | 上游返回 401（含 APISIX/nginx HTML 授权页，无 12153 业务码）即禁用该号，reason 标 401，必须人工重登；账号行新增「探活」、号池新增「全部探活」（按当前表格顺序后台串行、带进度），探活用 billing 余额接口（不耗对话额度）：200 → 清冷却/熔断，自动禁用的解禁；401 → 禁用；登录/导入成功后自动探活，重登即恢复不再需要手点。 |
+> | **提示词兜底开关** | 新增 `prompt.fallback`（默认 false）：首条消息不是 system 时，false 补一句中性英文，true 补网关 `defaultprompt.md` 全文（与其它 workbuddy2api 分支一致）。仅 passthrough/append 生效，面板保存后热生效。 |
+> | **模型锁手动解除** | 模型锁池每行新增「解除」按钮：清掉该模型在所有账号上的模型级冷却（6004/11102/11158），下一次请求立即重试；具体封禁时长语义不变。 |
 > | **5.12.3 指纹升级** | 客户端版本 5.5.4 → 5.12.3、内置 CLI 2.137.1 → 2.181.0、国际版 UA 品牌段 `WorkBuddy AI` → `workbuddy-ai`；桌面上报 releaseDate/commit/ideVersion/extVersion 按域对齐 5.12.3；新增 `X-Client-Version/Platform/Product`、`X-Agent-Intent/Type/Runtime`、`X-Stainless-*`（SDK 7.39.0）；chat 出站补 `cache_retention`、`extra_vars.harnessMetadata`、`extra_vars.initiator`。依据 `WorkBuddy-5.12.3-RE/REPORT.md`。 |
 > | **内容拦截抢救阶梯** | 删除进程级 `degradeGate`（一触发就锁到次日 0 点、全进程 passthrough 被换中性提示词）；改为按请求的抢救阶梯：拆 system 句 → system 原文搬进首条 user → 中性提示词 → 摘 `tools[].function.description`，成功步骤按 prompt 形状记忆 30 分钟并回放；抢救预算独立于 MaxRotate；可选 `upstream.blocked_dump_dir` 落盘最终 400 的出站 body。 |
 > | **官方 5.12.3 提示词** | 从 5.12.3 客户端 `product.json` 抽出 `cli-agent-prompt`（21611 字，含模板变量）存为 `internal/prompt/official-5.12.3.md`，默认不启用；需要 `prompt.mode=custom` + `prompt.file` 指向它时才生效，`defaultprompt.md` 保持不变。 |

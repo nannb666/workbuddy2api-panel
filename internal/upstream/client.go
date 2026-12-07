@@ -38,6 +38,7 @@ const (
 	ErrHardCredit                    // 余额不足（402 或 body 关键词）→ 长冷却
 	ErrSoftRate                      // 429 软限流 → 短冷却
 	ErrSessionDead                   // 401 + 12153 offline session 失效 → 禁用
+	ErrUnauthorized                  // 401（无 12153 业务码，含 APISIX HTML 401）→ 禁用，需人工重登
 	ErrNotFound                      // 404 上游偶发 → 短冷却，不累计错误计数（防雪崩）
 	ErrServer                        // 5xx 上游故障
 	ErrContentBlocked                // 内容策略拦截（400 + 审核文案）→ 不罚账号，走降级重试
@@ -61,6 +62,8 @@ func (k ErrKind) String() string {
 		return "soft_rate"
 	case ErrSessionDead:
 		return "session_dead"
+	case ErrUnauthorized:
+		return "unauthorized"
 	case ErrNotFound:
 		return "not_found"
 	case ErrServer:
@@ -660,6 +663,11 @@ func Classify(status int, body string) ErrKind {
 		if strings.Contains(body, m) {
 			return ErrSessionDead
 		}
+	}
+	// 401：token 已被上游拒绝（含 APISIX/nginx 的 HTML 401 授权页，无业务信封）。
+	// 这类不是请求问题、换号也没用，只能禁用该号等人工重登（12-07 4 个号实测）。
+	if status == http.StatusUnauthorized {
+		return ErrUnauthorized
 	}
 	// WorkBuddy 11128 / 11140 的 msg 同为 "request illegal"，必须按业务码分流：
 	//   - 11128 = 通道校验失败（displayTips: 可能不是官方客户端发送）→ 账号健康，

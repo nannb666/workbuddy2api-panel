@@ -757,6 +757,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <span class="grow"></span>
           <span class="note" id="accNote"></span>
           <button class="xs" id="btnSortOpen" title="账号池排序：点开选择字段和方向">排序</button>
+          <button class="xs" id="btnProbeAll" title="按当前表格顺序逐个探活：401 直接禁用，已恢复的自动解禁/清冷却">全部探活</button>
           <button class="xs" id="btnCheckinAll">全部签到</button>
           <button class="xs" id="btnTravelAll">旅行巡检</button>
           <button class="xs" id="btnActivityAll">活跃上报</button>
@@ -779,6 +780,11 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <tbody id="accBody"></tbody>
         </table>
         </div>
+        <div class="pad" id="probeBox" hidden>
+          <div class="tq-head"><b>全部探活</b><span class="hint" id="probeNote"></span><span class="grow"></span>
+            <button class="xs ghost" id="probeClose">收起</button></div>
+          <div id="probeList"></div>
+        </div>
       </div>
 
       <!-- 默认位置锚点：panel.model_locks_position=bottom 时 mlBox 插到它后面 -->
@@ -795,7 +801,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         <table class="acc">
           <thead><tr>
             <th>模型</th><th>域</th><th>状态</th><th>可选 / 总数</th>
-            <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th>
+            <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th><th class="c-acts"></th>
           </tr></thead>
           <tbody id="mlBody"></tbody>
         </table>
@@ -1339,6 +1345,9 @@ socks5://user:pass@host:port"></textarea></label>
                 <input name="prompt_file" placeholder="留空 = 内置默认提示词">
                 <span class="hint">仅 custom / append 生效；立即生效</span></label>
             </div>
+            <div class="switch"><span class="lb">首条非 system 时补默认提示词</span>
+              <input type="checkbox" name="prompt_fallback"></div>
+            <div class="hint">关闭（默认）= 补一句中性英文；开启 = 补 defaultprompt.md 全文（与其它分支一致）。立即生效</div>
             <label class="fld"><span class="lb">历史裁剪轮数</span>
               <input name="keep_recent_rounds" type="number" min="0" placeholder="0">
               <span class="hint">只保留最近 N 轮对话（system 永不删除）；0 = 不裁剪，立即生效</span></label>

@@ -373,6 +373,7 @@ func (p *Panel) importOne(e importEntry) error {
 	p.cfg.Pool.Add(a)
 	p.cfg.Pool.Revive(a.UID)
 	p.StartNewAccountTasks(a.UID)
+	p.autoProbe(a.UID)
 
 	// 顺带签到/激活（幂等；失败仅记日志，不阻断导入）。
 	if e.realm == "global" {
@@ -393,6 +394,8 @@ func (p *Panel) importOne(e importEntry) error {
 	}
 	if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
 		p.cfg.Pool.ReenableIfCredits(a.UID, rm, tt)
+	} else if errStatus(err) == http.StatusUnauthorized {
+		p.cfg.Pool.Disable(a.UID, "401 unauthorized (login/import)")
 	}
 	return nil
 }

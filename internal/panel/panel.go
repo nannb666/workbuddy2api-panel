@@ -12,6 +12,7 @@ package panel
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -126,6 +127,10 @@ type Panel struct {
 
 	// proxyAccountMu 串行化账号/realm 代理绑定的读-改-写。
 	proxyAccountMu sync.Mutex
+
+	// probeOnce/ps 「全部探活」后台任务状态（probe.go）。
+	probeOnce sync.Once
+	ps        *probeState
 
 	// tq* 手动任务队列：每账号一条 FIFO，账号内串行、账号间受 tqConc 限制。
 	tqMu     sync.Mutex
@@ -247,6 +252,10 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("PUT /panel/api/panel/account_sort", p.withAuth(p.accountSortHandler))
 	p.mux.HandleFunc("GET /panel/api/tasks/actions", p.withAuth(p.tasksActions))
+	p.mux.HandleFunc("POST /panel/api/accounts/probe_all", p.withAuth(p.probeAllStart))
+	p.mux.HandleFunc("GET /panel/api/accounts/probe_all/status", p.withAuth(p.probeAllStatus))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/probe", p.withAuth(p.accountProbe))
+	p.mux.HandleFunc("POST /panel/api/model_locks/unlock", p.withAuth(p.modelUnlock))
 	p.mux.HandleFunc("GET /panel/api/tasks/queues", p.withAuth(p.taskQueuesHandler))
 	p.mux.HandleFunc("POST /panel/api/tasks/queues/enqueue_all", p.withAuth(p.taskQueuesEnqueueAllHandler))
 	p.mux.HandleFunc("POST /panel/api/tasks/queues/concurrency", p.withAuth(p.taskQueuesConcurrencyHandler))
@@ -796,6 +805,11 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	remain, total, expiring, earliestAt, earliestRemaining, buckets, err := p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
+		// 401：token 被上游拒绝 → 直接禁用，等人工重登（探活可恢复自动禁用）。
+		var ue *upstream.Error
+		if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
+			p.cfg.Pool.Disable(uid, "401 unauthorized (billing)")
+		}
 		writeErr(w, http.StatusBadGateway, "user resource: "+err.Error())
 		return
 	}
