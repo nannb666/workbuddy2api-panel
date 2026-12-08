@@ -58,6 +58,11 @@ func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
 				UID: pr.UID, Nickname: pr.Nickname, Status: pr.Status, Message: pr.Message,
 			})
 			cs.done++
+			// 最后一个号的回调已到即视为完成：scheduler 回调之后还要跑
+			// RunStreakBonusNow（连登自检），那段时间不该让前端一直显示「执行中」。
+			if cs.done >= cs.total {
+				cs.running = false
+			}
 			cs.mu.Unlock()
 		})
 		cs.mu.Lock()
