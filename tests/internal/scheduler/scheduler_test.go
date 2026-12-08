@@ -605,8 +605,9 @@ func TestSetIncludeDisabledInTasksHot(t *testing.T) {
 
 	s.SetIncludeDisabledInTasks(true)
 	s.RunCheckinNow()
-	if got := f.checkinCalls.Load(); got != 3 {
-		t.Errorf("热更新后 checkin calls=%d want 3（1 + u1 + u2）", got)
+	// u1 第一次已标记今日已签，第二次直接跳过、不再请求上游；只补签新加入的 u2。
+	if got := f.checkinCalls.Load(); got != 2 {
+		t.Errorf("热更新后 checkin calls=%d want 2（1 + u2；u1 已签跳过）", got)
 	}
 }
 

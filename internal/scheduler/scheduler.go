@@ -517,6 +517,14 @@ func (s *Scheduler) runCheckin(report func(CheckinProgress)) {
 			emit(item)
 			continue
 		}
+		// 本地已标记今日签到（lastCheckinDay 持久化，跨零点自然过期）→ 直接跳过，
+		// 连上游 daily-checkin 都不请求。面板「已签」与定时任务共用这一标记；
+		// 余额由独立的后台余额刷新（每 5m）负责，不需要在这里重复打一次云。
+		if !a.IsEnterprise() && st.CheckinDone {
+			item.Status, item.Message = "skip", "今天已签到，跳过（未请求上游）"
+			emit(item)
+			continue
+		}
 		status, msg := "ok", ""
 		// 企业版无签到体系：上游对 POST /v2/billing/meter/daily-checkin 直接
 		// 400 code 10001「企业账号不支持该操作」。跳过签到，但余额照常刷新。
