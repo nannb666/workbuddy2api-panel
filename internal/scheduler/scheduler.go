@@ -475,60 +475,96 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // 旅行已从签到剥离为独立排程（travel_hours），不再搭签到便车。
 // 末尾追加连登管家（streak.go）：可兑换档位自动兑换 + 抽奖次数自动抽完——
 // 连登兑换按天数解锁，挂在每日签到后即「到天数那天自动完成兑换→抽奖闭环」。
-func (s *Scheduler) RunCheckinNow() {
+// CheckinProgress 单号签到进度（面板「全部签到」进度条使用）。
+type CheckinProgress struct {
+	UID      string
+	Nickname string
+	Status   string // ok | skip | error
+	Message  string
+}
+
+// RunCheckinNow 手动/定时全量签到（无进度回调）。
+func (s *Scheduler) RunCheckinNow() { s.runCheckin(nil) }
+
+// RunCheckinNowProgress 带逐号进度回调的全量签到（面板「全部签到」进度条）。
+// 每个账号恰好回调一次（含跳过），调用方据此推进 done/total。
+func (s *Scheduler) RunCheckinNowProgress(report func(CheckinProgress)) { s.runCheckin(report) }
+
+func (s *Scheduler) runCheckin(report func(CheckinProgress)) {
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
+	emit := func(p CheckinProgress) {
+		if report != nil {
+			report(p)
+		}
+	}
 	for _, st := range s.cfg.Pool.List() {
+		item := CheckinProgress{UID: st.UID, Nickname: st.Nickname}
 		if st.Disabled && !includeDisabled {
+			item.Status, item.Message = "skip", "已禁用，跳过"
+			emit(item)
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.RefreshTokenValue() == "" {
+			item.Status, item.Message = "skip", "凭据不完整，跳过"
+			emit(item)
 			continue
 		}
 		// D4 门控：realm=global 账号无签到体系，直接跳过（不发起任何上游调用，避免风控）。
-		// 经 auth.Realm() 统一判定：逃生门（global.enabled=false）下 global 账号被降级为 cn、
-		// 按 CN 处理——这是逃生门的刻意语义（纯 CN 部署锁死一切 global），与引用处一致。
 		if a.IsGlobal() {
+			item.Status, item.Message = "skip", "国际版无签到，跳过"
+			emit(item)
 			continue
 		}
+		status, msg := "ok", ""
 		// 企业版无签到体系：上游对 POST /v2/billing/meter/daily-checkin 直接
-		// 400 code 10001「企业账号不支持该操作」。跳过签到，但**不 continue**——
-		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
-		// credit_floor 判定与面板额度展示的唯一数据源）。
+		// 400 code 10001「企业账号不支持该操作」。跳过签到，但余额照常刷新。
 		if !a.IsEnterprise() {
 			if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
 				if upstream.IsAlreadyCheckin(err) {
 					s.cfg.Pool.NoteCheckinDone(st.UID)
+					msg = "今天已签到（幂等）"
 					log.Printf("checkin %s: 今天已签到（幂等）", logfmt.Label(st.UID, st.Nickname))
 				} else {
+					status, msg = "error", "签到失败："+err.Error()
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 				}
-				// 其余业务错误也继续走余额查询
 			} else {
-				// 首次签到成功此前静默——排查「签到到底跑没跑」时无迹可循（幂等行只在
-				// 重复触发时出现），成功也落一行。
 				s.cfg.Pool.NoteCheckinDone(st.UID)
+				msg = "签到成功"
 				log.Printf("checkin %s: 签到成功", logfmt.Label(st.UID, st.Nickname))
 			}
+		} else {
+			msg = "企业版无签到，仅刷新额度"
 		}
 		// 分桶查余额：配置窗口内的积分单独标记，同时记录最早未来到期批次与
 		// 按自然日聚合的全部批次（首页快照与「检查」共用同一口径）。
 		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 		if err != nil {
 			log.Printf("user-resource %s: %v", logfmt.Label(st.UID, st.Nickname), err)
-			continue
+			if status == "ok" {
+				status = "error"
+			}
+			if msg == "" {
+				msg = "余额刷新失败：" + err.Error()
+			} else {
+				msg += "；余额刷新失败：" + err.Error()
+			}
+		} else {
+			s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
+			s.cfg.Pool.SetCreditsSnapshot(st.UID, pool.CreditsSnapshot{
+				Remain:            remain,
+				Total:             total,
+				Expiring:          expiring,
+				EarliestAt:        earliestAt,
+				EarliestRemaining: earliestRemaining,
+				ExpiryBuckets:     poolExpiryBuckets(buckets),
+			})
 		}
-		s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
-		s.cfg.Pool.SetCreditsSnapshot(st.UID, pool.CreditsSnapshot{
-			Remain:            remain,
-			Total:             total,
-			Expiring:          expiring,
-			EarliestAt:        earliestAt,
-			EarliestRemaining: earliestRemaining,
-			ExpiryBuckets:     poolExpiryBuckets(buckets),
-		})
+		item.Status, item.Message = status, msg
+		emit(item)
 	}
 	s.RunStreakBonusNow()
 }

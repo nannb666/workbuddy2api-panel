@@ -131,6 +131,9 @@ type Panel struct {
 	// probeOnce/ps 「全部探活」后台任务状态（probe.go）。
 	probeOnce sync.Once
 	ps        *probeState
+	// ckOnce/ck 「全部签到」后台任务状态（checkinjob.go）。
+	ckOnce sync.Once
+	ck     *checkinState
 
 	// tq* 手动任务队列：每账号一条 FIFO，账号内串行、账号间受 tqConc 限制。
 	tqMu     sync.Mutex
@@ -297,6 +300,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/tasks/queue", p.withAuth(p.tasksQueueStatus))
 	p.mux.HandleFunc("GET /panel/api/school/vouchers", p.withAuth(p.schoolVouchers))
 	p.mux.HandleFunc("POST /panel/api/checkin_all", p.withAuth(p.checkinAll))
+	p.mux.HandleFunc("GET /panel/api/checkin_all/status", p.withAuth(p.checkinAllStatus))
 	p.mux.HandleFunc("POST /panel/api/travel_all", p.withAuth(p.travelAll))
 	p.mux.HandleFunc("POST /panel/api/activity_all", p.withAuth(p.activityAll))
 	p.mux.HandleFunc("POST /panel/api/keepalive_all", p.withAuth(p.keepaliveAll))
@@ -857,16 +861,6 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 // checkinAll 手动触发全量签到（异步执行，进度看日志区/账号状态变化）。
-func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler not available")
-		return
-	}
-	go p.cfg.Scheduler.RunCheckinNow()
-	log.Printf("panel: 手动全量签到已触发（含猫猫旅行）")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
-}
-
 // travelAll 手动触发全量猫猫旅行巡检（异步执行）。
 func (p *Panel) travelAll(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {

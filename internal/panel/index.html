@@ -780,6 +780,12 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <tbody id="accBody"></tbody>
         </table>
         </div>
+        <div class="pad" id="checkinBox" hidden>
+          <div class="tq-head"><b>全部签到</b><span class="hint" id="checkinNote"></span><span class="grow"></span>
+            <button class="xs ghost" id="checkinClose">收起</button></div>
+          <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="checkinBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
+          <div id="checkinList"></div>
+        </div>
         <div class="pad" id="probeBox" hidden>
           <div class="tq-head"><b>全部探活</b><span class="hint" id="probeNote"></span><span class="grow"></span>
             <button class="xs ghost" id="probeClose">收起</button></div>

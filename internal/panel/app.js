@@ -1358,9 +1358,39 @@ async function pollProbeAll() {
   } catch (e) { toast(e.message, 'err'); }
 }
 $('btnCheckinAll').onclick = async () => {
-  try { await api('checkin_all', { method: 'POST' }); toast('全部签到已开始，结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
+  try {
+    const r = await api('checkin_all', { method: 'POST' });
+    toast('全部签到已开始（' + (r.total || '?') + ' 个号）', 'ok');
+    showCheckinBox(true);
+    pollCheckin();
+  } catch (e) { toast(e.message, 'err'); }
 };
+$('checkinClose').onclick = () => showCheckinBox(false);
+let checkinTimer = null;
+function showCheckinBox(on) { const b = $('checkinBox'); if (b) b.hidden = !on; }
+function renderCheckin(st) {
+  const list = $('checkinList'), note = $('checkinNote'), bar = $('checkinBar');
+  const total = st.total || 0, done = st.done || 0;
+  const items = st.items || [];
+  const ok = items.filter(i => i.status === 'ok').length;
+  const err = items.filter(i => i.status === 'error').length;
+  const skip = items.filter(i => i.status === 'skip').length;
+  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
+  if (!list) return;
+  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
+    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
+    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+}
+async function pollCheckin() {
+  clearTimeout(checkinTimer);
+  try {
+    const st = await api('checkin_all/status');
+    renderCheckin(st);
+    if (st.running) { checkinTimer = setTimeout(pollCheckin, 1000); }
+    else { loadOverview(true); toast('全部签到完成：成功 ' + (st.items || []).filter(i => i.status === 'ok').length + ' 个', 'ok'); }
+  } catch (e) { toast(e.message, 'err'); }
+}
 $('btnKeepaliveAll').onclick = async () => {
   try { await api('keepalive_all', { method: 'POST' }); toast('全部保活已开始，结果见日志', 'ok'); }
   catch (e) { toast(e.message, 'err'); }
