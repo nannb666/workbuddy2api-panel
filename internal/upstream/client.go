@@ -35,7 +35,7 @@ type ErrKind int
 
 const (
 	ErrNone           ErrKind = iota // 成功
-	ErrHardCredit                    // 余额不足（402 或 body 关键词）→ 长冷却
+	ErrHardCredit                    // 余额不足（402/14018/关键词）→ 本地置 0，跳过收费模型
 	ErrSoftRate                      // 429 软限流 → 短冷却
 	ErrSessionDead                   // 401 + 12153 offline session 失效 → 禁用
 	ErrUnauthorized                  // 401（无 12153 业务码，含 APISIX HTML 401）→ 禁用，需人工重登

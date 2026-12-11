@@ -1948,7 +1948,7 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 // 会立即 400 返回，其余种类 continue 换号（continue 前由 rotateBackoff 退避）。
 //
 // 十条路径，各司其职：
-//   - ErrHardCredit → CooldownUntilTomorrow4AM：即时硬冷却到次日 04:00（等签到恢复）。
+//   - ErrHardCredit → MarkCreditsExhausted：本地置 0，交给零积分模型过滤（免费模型仍可用）。
 //   - ErrSoftRate → 优先对齐上游重置墙钟（带「将在 … 重置」时 6004 走模型级豁免、
 //     非 6004 走账号级，均不指数堆加）；无重置时间才走有界退避。冷却时长优先采信
 //     Retry-After 头（uerr.RetryAfter，body 文案墙钟之外的头形态来源）。
@@ -1981,9 +1981,10 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, model string, uerr *upstream.Error) (restricted bool) {
 	switch kind {
 	case upstream.ErrHardCredit:
-		// 402 + 余额关键词即积分耗尽：同步冷却到次日 04:00（签到任务 09/21 点恢复），
-		// 不需要异步核查（冗余）。立即换号。
-		h.cfg.Pool.CooldownUntilTomorrow4AM(uid, "余额不足")
+		// 402/14018 积分耗尽：把本地积分置 0 让零积分模型过滤接管（跳过收费模型、
+		// 保留促销免费模型），不再整号硬冷却到次日 04:00（旧策略会把免费模型一起挡）。
+		// 签到/余额回满后自动恢复。立即换号。
+		h.cfg.Pool.MarkCreditsExhausted(uid)
 	case upstream.ErrSoftRate:
 		// 统一对齐上游重置时间：只要 body 带「将在 … 重置」，无论业务 code 是
 		// 6004 还是 11140 rate-limiting 等形态，都精确冷却到该墙钟、绝不指数堆加。

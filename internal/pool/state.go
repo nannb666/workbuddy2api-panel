@@ -20,6 +20,28 @@ func (p *Pool) Disable(uid, reason string) {
 	}
 }
 
+// MarkCreditsExhausted 上游明确余额耗尽（402/14018/「额度已用尽」）时调用：
+// 把本地积分置 0 并标记已观测，让零积分模型过滤立即生效；同时清掉历史遗留的
+// 「余额不足」硬冷却（旧策略冷却到次日 04:00，会把免费模型一起挡掉）。
+// 不再整号冷却：账号仍可服务促销免费模型，签到/余额回满后自动恢复收费模型。
+func (p *Pool) MarkCreditsExhausted(uid string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return
+	}
+	e.credits = 0
+	e.creditsObserved = true
+	e.creditsExpiring = 0
+	if e.coolKind == CoolHard && e.reason == "余额不足" {
+		e.until = time.Time{}
+		e.coolKind = 0
+		e.reason = ""
+	}
+	p.dirty.Store(true)
+}
+
 // NoteSessionDead 记录一次 ErrSessionDead（12153）——**不立即禁用**。
 // 旧行为一次 12153 即 Disable，但 12153 会被临时性触发（网络抖动/上游闪断/refresh
 // 竞态），一次失败就永久杀号会误杀健康账号（P0-1 侦察：13 个 disabled 号全部 refresh
@@ -747,6 +769,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 原地扣减共享底层数组（数据竞争）。
 		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
 		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),
+		NoCredit:             !e.disabled && e.creditsObserved && e.credits <= 0,
 		Disabled:             e.disabled,
 		Paused:               e.paused,
 		SuccessCount:         e.successCount,

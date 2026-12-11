@@ -63,7 +63,7 @@ func GatewayHint(kind ErrKind, msg string, ctx HintContext) string {
 	case ErrUnauthorized:
 		return "upstream rejected this account token (401); the account is disabled until re-login"
 	case ErrHardCredit:
-		return "account credits exhausted at upstream; waiting for daily check-in to restore"
+		return "account credits exhausted at upstream; paid models on this account are skipped until credits are restored (promo-free models may still work)"
 	case ErrUpstreamBusy:
 		// 6021 queue.full：渠道级容量满载。措辞明确「不是账号问题、换号无意义」，
 		// 指引客户端等待后重试（SDK 指数退避天然适配）。

@@ -104,3 +104,44 @@ func TestNoCreditSkipsStickyForPaidModel(t *testing.T) {
 		t.Fatal("无模型上下文的直取不受零积分保护影响")
 	}
 }
+
+// 台账说「免费」但目录当前生效倍率收费时仍要拦：deepseek-v4.1-flash 实测
+// usage.credit=0 被记成 tier0，但 0 积分号照样吃 14018；真正能跑的是促销 0x 模型。
+func TestNoCreditCatalogRateBeatsLedgerFree(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	p.SetCostExploreInterval(0)
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	p.Add(&auth.Auth{UID: "empty"})
+	p.SetCredits("empty", 0, 0)
+	p.NoteModelCost("empty", "flash", 0, 1000) // 台账：本次没扣费
+	p.SetModelRateOf(func(realm, model string) string {
+		if model == "flash" {
+			return "0.11"
+		}
+		return ""
+	})
+	if a := p.PickExcludingForRealm(nil, "flash", ""); a != nil {
+		t.Fatalf("目录倍率收费应拦零积分号，got %+v", a)
+	}
+}
+
+// 余额耗尽只置 0 并清旧硬冷却，不再整号冷却。
+func TestMarkCreditsExhaustedClearsHardCooldown(t *testing.T) {
+	p := New("")
+	a := &auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}
+	p.Add(a)
+	p.SetCredits("u1", 2000, 2000)
+	p.CooldownUntilTomorrow4AM("u1", "余额不足")
+	p.MarkCreditsExhausted("u1")
+	st, ok := p.Status("u1")
+	if !ok {
+		t.Fatal("status missing")
+	}
+	if st.Cooling {
+		t.Fatalf("不应保留硬冷却：%+v", st)
+	}
+	if st.Credits != 0 || !st.NoCredit {
+		t.Fatalf("应置 0 并标记零积分：credits=%d no_credit=%v", st.Credits, st.NoCredit)
+	}
+}

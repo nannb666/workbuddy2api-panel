@@ -84,6 +84,8 @@ type Status struct {
 	// 只有最早一批的旧字段无法表达「同一天多个包」「后续批次」「7 天内合计」。
 	CreditsExpiryBuckets []ExpiryBucket `json:"credits_expiry_buckets,omitempty"`
 	Cooling              bool           `json:"cooling"`
+	// NoCredit 已观测余额为 0 且未禁用：选号只放行促销免费模型，面板标「零积分·仅免费模型」。
+	NoCredit bool `json:"no_credit,omitempty"`
 	CoolKind             string         `json:"cool_kind,omitempty"`
 	CoolRemaining        int64          `json:"cool_remaining_sec,omitempty"`
 	Until                time.Time      `json:"until,omitempty"`

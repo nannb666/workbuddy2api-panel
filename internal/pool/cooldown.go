@@ -138,6 +138,14 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	e.creditsEarliestExpiry = earliestAt
 	e.creditsEarliestRemaining = earliestRemaining
 	e.expiryBuckets = buckets
+	// 旧策略的「余额不足」硬冷却到次日 04:00 会把免费模型一起挡掉；新策略改为
+	// 零积分模型过滤（MarkCreditsExhausted + noCreditBlockedForRealmModel）。
+	// 余额快照到达即清理这类历史遗留冷却，避免重启后仍显示「积分冷却 22 小时」。
+	if e.coolKind == CoolHard && e.reason == "余额不足" {
+		e.until = time.Time{}
+		e.coolKind = 0
+		e.reason = ""
+	}
 	p.dirty.Store(true)
 }
 

@@ -352,7 +352,7 @@ func (p *Pool) floorBlockedForRealmModel(e *entry, model, realm string, now time
 // 否则一律不进候选（普通选号 / 粘性 / 全冷却兜底 / 跨域 servable 共用本判据）。
 //
 // 为什么需要：上游余额门禁是账号级的——号已归零，任何非免费模型都会 402，
-// 继而 CooldownUntilTomorrow4AM 硬冷却到次日 04:00，用户看到的就是「降级/暂停」。
+// 继而调用 MarkCreditsExhausted 把本地积分置 0，由本函数接管后续选号（不再整号硬冷却）。
 // 原 floorBlockedForRealmModel 对「目录倍率未知」的模型放行（见其注释的保守选择），
 // 于是别名/新模型/目录未覆盖的模型会先把零积分号打一遍 402 才轮换。
 //
@@ -367,21 +367,24 @@ func (p *Pool) noCreditBlockedForRealmModel(e *entry, model, realm string, now t
 	if model == "" || e.credits > 0 || !e.creditsObserved {
 		return false
 	}
-	// 本地实测最优先：tier0 免费放行，tier2 收费拦。
-	if mc, ok := e.modelCostOf(model, now); ok {
-		return mc.CostPer1k > 0
-	}
-	// 无实测：目录倍率明确免费才放行。
+	// 零积分号以**当前生效倍率**（含促销：PromoCredits "0x" 归一为 0）为准。
+	// 不能再把本地成本台账的 0 当免费：台账记的是「这次请求扣了多少钱」，
+	// 而上游的余额门禁是账号级的——deepseek-v4.1-flash 实测 usage.credit=0，
+	// 但 0 积分号照样 429/14018（12-11 实测）；真正能在 0 积分号上跑的是
+	// 促销 0x 的模型（如 hy4flash-free）。
 	if p.modelRateOf != nil {
-		rate := p.modelRateOf(realm, model)
-		if rate != "" {
+		if rate := p.modelRateOf(realm, model); rate != "" {
 			if v, err := strconv.ParseFloat(rate, 64); err == nil && v <= 0 {
 				return false
 			}
 			return true
 		}
 	}
-	return true // 零积分 + 倍率未知/未注入：不再放行（修复点）
+	// 目录未覆盖该模型时退回本地台账：有实测按实测，无实测仍按未知拦。
+	if mc, ok := e.modelCostOf(model, now); ok {
+		return mc.CostPer1k > 0
+	}
+	return true // 零积分 + 倍率未知/未注入：不放行
 }
 
 // pickEarliestExpiryLocked 全冷却兜底：在非禁用的软冷却/熔断账号中选截止最早的一个。
