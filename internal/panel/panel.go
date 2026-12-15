@@ -603,14 +603,15 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 }
 
 // panelModelEntry 构造单个模型条目（两域共用）：id 带 realm 前缀（调用值即显示值），
-// context_length / max_output_tokens 走四级查找链，effort 档位按 realm 域取
-// EffortListing（远端权威 ∪ 静态兜底表）——与 /v1/models 同一口径，两侧不再漂移。
+// context_length / max_output_tokens 走四级查找链；字段与官方 5.12.3 模型目录
+// （/v3/config 桌面端）对齐：说明、倍率、促销、档位、识图/工具能力、关联模型、
+// 采样参数、上下文窗口选项等全部透出，前端「模型与档位」逐项展示。
 func panelModelEntry(realm string, mi upstream.ModelInfo, remoteEfforts []string, remoteDefault string, httpc *http.Client) map[string]any {
 	entry := map[string]any{
 		"id":                   realm + ":" + mi.ID,
 		"name":                 mi.Name,
 		"default_effort":       mi.DefaultEffort,
-		"supported_efforts":    mi.Efforts,
+		"supported_efforts":    []string{},
 		"can_disable_thinking": mi.CanDisableThinking,
 		"supports_reasoning":   mi.SupportsReasoning,
 		"supports_images":      mi.SupportsImages,
@@ -624,17 +625,50 @@ func panelModelEntry(realm string, mi upstream.ModelInfo, remoteEfforts []string
 		"reasoning_effort":     mi.ReasoningEffort,
 		"reasoning_summary":    mi.ReasoningSummary,
 	}
-	// 限时优惠（modelPromotions）：credits 是牌价，promo_* 是当前生效折扣
-	//（WorkBuddy 客户端显示的就是这个生效价）。前端据此显示「生效价+标签+划线牌价」。
-	if mi.PromoFactor != nil {
-		entry["promo_factor"] = *mi.PromoFactor
-		entry["promo_credits"] = mi.PromoCredits
+	if mi.DescriptionEn != "" {
+		entry["description_en"] = mi.DescriptionEn
 	}
-	if mi.PromoLabel != "" {
-		entry["promo_label"] = mi.PromoLabel
+	if mi.Summary != "" {
+		entry["summary"] = mi.Summary
 	}
-	if mi.PromoNote != "" {
-		entry["promo_note"] = mi.PromoNote
+	if len(mi.Labels) > 0 {
+		entry["labels"] = mi.Labels
+	}
+	if len(mi.RelatedModels) > 0 {
+		entry["related_models"] = mi.RelatedModels
+	}
+	if mi.IconURL != "" {
+		entry["icon_url"] = mi.IconURL
+	}
+	if len(mi.Aliases) > 0 {
+		entry["aliases"] = mi.Aliases
+	}
+	if mi.DisabledMultimodal {
+		entry["disabled_multimodal"] = true
+	}
+	if mi.SupportsExtra {
+		entry["supports_extra"] = true
+	}
+	if mi.ToolMode != "" {
+		entry["tool_mode"] = mi.ToolMode
+	}
+	if mi.Temperature != nil {
+		entry["temperature"] = *mi.Temperature
+	}
+	if mi.TopP != nil {
+		entry["top_p"] = *mi.TopP
+	}
+	if mi.TopK != nil {
+		entry["top_k"] = *mi.TopK
+	}
+	if mi.RepetitionPenalty != nil {
+		entry["repetition_penalty"] = *mi.RepetitionPenalty
+	}
+	if len(mi.ContextWindows) > 0 {
+		entry["context_windows"] = mi.ContextWindows
+	}
+	if mi.DefaultContextWindow > 0 {
+		entry["default_context_window"] = mi.DefaultContextWindow
 	}
 	if mi.MaxAllowedSize > 0 {
 		entry["max_allowed_size"] = mi.MaxAllowedSize
@@ -643,11 +677,53 @@ func panelModelEntry(realm string, mi upstream.ModelInfo, remoteEfforts []string
 	if mo, ok := upstream.MaxOutputTokensListingV4(mi.ID, mi.MaxTokens, httpc); ok {
 		entry["max_output_tokens"] = mo
 	}
-	if efforts, def := upstream.EffortListing(realm, mi.ID, remoteEfforts, remoteDefault); efforts != nil {
+	efforts, def := upstream.EffortListing(realm, mi.ID, remoteEfforts, remoteDefault)
+	if len(efforts) > 0 {
 		entry["supported_efforts"] = efforts
-		if def != "" {
-			entry["default_effort"] = def
-		}
+	}
+	if def != "" {
+		entry["default_effort"] = def
+	}
+	// 官方促销字段（完整对齐 buildModelPromotionDisplay）：牌价 credits 不变，
+	// promo_* 是选中促销的展示信息；promo_active=false 时只有 display=always 的徽章。
+	if mi.PromoActive {
+		entry["promo_active"] = true
+	}
+	if mi.PromoKind != "" {
+		entry["promo_kind"] = mi.PromoKind
+	}
+	if mi.PromoFactor != nil {
+		entry["promo_factor"] = *mi.PromoFactor
+	}
+	if mi.PromoCredits != "" {
+		entry["promo_credits"] = mi.PromoCredits
+	}
+	if mi.PromoLabel != "" {
+		entry["promo_label"] = mi.PromoLabel
+	}
+	if mi.PromoBadgeShort != "" {
+		entry["promo_badge_short"] = mi.PromoBadgeShort
+	}
+	if mi.PromoColor != "" {
+		entry["promo_color"] = mi.PromoColor
+	}
+	if mi.PromoBadgeDisplay != "" {
+		entry["promo_badge_display"] = mi.PromoBadgeDisplay
+	}
+	if mi.PromoDisplayMode != "" {
+		entry["promo_display_mode"] = mi.PromoDisplayMode
+	}
+	if mi.PromoNote != "" {
+		entry["promo_note"] = mi.PromoNote
+	}
+	if mi.PromoTextZh != "" {
+		entry["promo_text"] = mi.PromoTextZh
+	}
+	if mi.PromoActionLabel != "" {
+		entry["promo_action"] = mi.PromoActionLabel
+	}
+	if mi.PromoPriority > 0 {
+		entry["promo_priority"] = mi.PromoPriority
 	}
 	return entry
 }

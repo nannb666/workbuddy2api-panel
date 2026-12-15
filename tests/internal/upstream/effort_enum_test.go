@@ -42,27 +42,27 @@ func TestNormalizeReasoningEffortCamelAndCase(t *testing.T) {
 	}
 }
 
-// TestEffortListingMeasuredSet 目录只声明窄档位时，列表仍按实测全集输出。
-func TestEffortListingMeasuredSet(t *testing.T) {
-	got, def := EffortListing("cn", "glm-5.2", nil, "")
-	if len(got) != len(MeasuredEfforts) {
-		t.Fatalf("efforts=%v，want 实测全集 %v", got, MeasuredEfforts)
-	}
-	for i := range MeasuredEfforts {
-		if got[i] != MeasuredEfforts[i] {
-			t.Fatalf("efforts=%v，want %v", got, MeasuredEfforts)
-		}
+// TestEffortListingOfficialSet 官方 5.12.3 口径：supportedEfforts 原样透出，
+// 为空表示只展示思考开关（不再扩成实测全集/静态兜底表）。
+func TestEffortListingOfficialSet(t *testing.T) {
+	got, def := EffortListing("cn", "glm-5.2", []string{"high", "xhigh"}, "high")
+	if len(got) != 2 || got[0] != "high" || got[1] != "xhigh" {
+		t.Fatalf("efforts=%v，want [high xhigh]", got)
 	}
 	if def != "high" {
 		t.Errorf("default=%q，want high", def)
 	}
 
-	// 远端默认档优先。
+	// 远端默认档优先（即使不在列表内也按官方原样透出默认）。
 	if _, def := EffortListing("global", "deepseek-v4.1-flash", []string{"high"}, "max"); def != "max" {
 		t.Errorf("远端 default 未生效：%q", def)
 	}
 
-	// 无任何推理证据 → 不输出（避免宣称不支持的档位）。
+	// supportedEfforts 为空 → 不输出档位列表（只保留 default 播放给调用方展示）。
+	if e, d := EffortListing("cn", "fast-model", nil, "medium"); e != nil || d != "medium" {
+		t.Errorf("空档位应返回 nil/medium，got %v/%q", e, d)
+	}
+	// 无任何信息 → 空。
 	if e, d := EffortListing("cn", "no-such-model", nil, ""); e != nil || d != "" {
 		t.Errorf("未知模型应返回 nil，got %v/%q", e, d)
 	}

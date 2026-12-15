@@ -1438,27 +1438,39 @@ function outCell(m, pr) {
   return '<td class="num" title="' + esc(tip) + '"><span style="color:var(--ink-3)">?</span><div class="note">未测出' + stale + '</div></td>';
 }
 
-/* rateCell 倍率列：牌价 vs 生效价。上游 credits 是牌价（转正后基准倍率），
-   modelPromotions 给当前生效折扣（限时免费 factor=0 / 夜间五折 0.5 等）——
-   WorkBuddy 客户端显示的正是生效价。有折扣：生效价大字 + 标签 + 划线牌价，
-   悬停带时段说明；无 factor 只有标签（错峰类）：牌价 + 标签。 */
+/* 官方 5.12.3 档位中文名（settings.models.efforts.* 同源）与自动模式模型集合。 */
+const MD_EFFORT_CN = { minimal: '低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致' };
+const MD_AUTO_MODELS = new Set(['auto', 'auto-chat', 'default-model', 'primary-model', 'fast-model', 'balanced-model', 'deep-model']);
+function mdEffortLabel(e) { return MD_EFFORT_CN[e] || e; }
+function mdCleanCredits(s) { return String(s == null ? '' : s).replace(/\s*credits?\s*$/i, '').trim(); }
+
+/* rateCell 倍率列：对齐官方 buildModelPromotionDisplay。
+   - promo_active 且有 discount：生效价大字 + 促销徽章 + 划线牌价（strikethrough）；
+   - 仅生效优惠无 discount（错峰使用等）：牌价 + 徽章 + hover 说明；
+   - 未生效但 badge.display=always：仍显示徽章；
+   - 无促销：牌价原文（去掉 credits 后缀，与官方 parseCreditsDisplay 一致）。 */
 function rateCell(m) {
-  const tip = m.promo_note ? ' title="' + esc(m.promo_note) + '"' : '';
-  if (m.promo_factor != null && m.promo_credits) {
-    const base = m.credits ? ' <s style="color:var(--ink-3);font-size:11.5px">' + esc(m.credits) + '</s>' : '';
-    const label = m.promo_label ? ' <span class="tag ok">' + esc(m.promo_label) + '</span>' : '';
-    return '<span' + tip + ' style="cursor:help"><b>' + esc(m.promo_credits) + '</b>' + label + base + '</span>';
+  const base = mdCleanCredits(m.credits);
+  const disc = mdCleanCredits(m.promo_credits);
+  const active = !!m.promo_active;
+  const note = m.promo_note || m.promo_text || '';
+  const tip = note ? ' title="' + esc(note) + '"' : '';
+  const colorStyle = m.promo_color ? ' style="border-color:' + esc(m.promo_color) + ';color:' + esc(m.promo_color) + '"' : '';
+  const badge = m.promo_label
+    ? ' <span class="tag"' + colorStyle + tip + '>' + esc(m.promo_label) + '</span>'
+    : '';
+  if (active && disc && m.promo_factor != null) {
+    const strike = base && base !== disc ? ' <s style="color:var(--ink-3);font-size:11.5px">' + esc(base) + '</s>' : '';
+    const footer = note ? '<div class="note" style="max-width:240px;white-space:normal">' + esc(note) + '</div>' : '';
+    return '<span' + tip + ' style="cursor:help"><b>' + esc(disc) + '</b>' + badge + strike + '</span>' + footer;
   }
-  if (m.promo_label) {
-    return '<span' + tip + ' style="cursor:help">' + (m.credits ? esc(m.credits) : '—') +
-      ' <span class="tag warn">' + esc(m.promo_label) + '</span></span>';
-  }
-  return m.credits ? esc(m.credits) : '—';
+  const footer = active && note ? '<div class="note" style="max-width:240px;white-space:normal">' + esc(note) + '</div>' : '';
+  return (base ? esc(base) : '—') + badge + footer;
 }
 
 async function loadModels() {
   const tb = $('mdBody');
-  tb.innerHTML = '<tr><td colspan="7"><div class="empty">正在向上游查询…</div></td></tr>';
+  tb.innerHTML = '<tr><td colspan="11"><div class="empty">正在向上游查询…</div></td></tr>';
   try {
     // 探测、模型锁与最近请求都是本地可选增强：任一失败不影响模型目录本身。
     // 可用性标签不额外发推理请求，只用模型锁和最近真实请求结果合成。
@@ -1473,7 +1485,7 @@ async function loadModels() {
     mdLocks = Array.isArray(st.model_locks) ? st.model_locks : [];
     mdRecent = Array.isArray(rm.recent) ? rm.recent : [];
     if (!mdAll.length) {
-      tb.innerHTML = '<tr><td colspan="7"><div class="empty">上游未返回模型</div></td></tr>';
+      tb.innerHTML = '<tr><td colspan="11"><div class="empty">上游未返回模型</div></td></tr>';
       $('mdCount').textContent = '';
       $('mdNote').textContent = '上游未返回模型';
       return;
@@ -1486,7 +1498,7 @@ async function loadModels() {
     renderModels();
   } catch (e) {
     mdAll = [];
-    tb.innerHTML = '<tr><td colspan="7"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="11"><div class="empty">' + esc(e.message) + '</div></td></tr>';
     $('mdCount').textContent = '';
   }
 }
@@ -1495,17 +1507,20 @@ async function loadModels() {
    模型目录一次拉全（几十条），筛选与排序全部在前端完成：改条件零延迟，且不会
    因为调一次筛选就打一次上游——/panel/api/models 是直连上游的实时查询，很贵。
    条件之间是 AND；每个条件为空即不参与判定。 */
-// mdRateValue 当前生效的积分倍率数值：优先促销价（限时免费 = 0），无倍率记为
-// Infinity 排到最后（排序时"没有价格"不该冒充最便宜）。
+// mdRateValue 当前生效的积分倍率数值：促销生效且有折扣时用 promo_credits，
+// 否则用牌价 credits；无倍率记为 Infinity 排到最后。
 function mdRateValue(m) {
-  const raw = (m.promo_credits != null && m.promo_credits !== '') ? m.promo_credits : m.credits;
+  const raw = (m.promo_active && m.promo_factor != null && m.promo_credits != null && m.promo_credits !== '')
+    ? m.promo_credits : m.credits;
   const n = parseFloat(String(raw == null ? '' : raw).replace(/[^\d.]/g, ''));
   return Number.isFinite(n) ? n : Infinity;
 }
 
-// mdSearchText 参与关键字搜索的字段（ID / 展示名 / 厂商 / 描述 / 标签）。
+// mdSearchText 参与关键字搜索的字段（ID / 展示名 / 厂商 / 中英说明 / 标签 / 关联模型）。
 function mdSearchText(m) {
-  return [m.id, m.name, m.vendor, m.description, (m.tags || []).join(' ')]
+  return [m.id, m.name, m.vendor, m.description, m.description_en, m.summary,
+    (m.tags || []).join(' '), (m.labels || []).join(' '),
+    Object.keys(m.related_models || {}).join(' '), Object.values(m.related_models || {}).join(' ')]
     .filter(Boolean).join(' ').toLowerCase();
 }
 
@@ -1524,15 +1539,18 @@ function mdMatch(m, f) {
   if (f.cap === 'vision' && !m.supports_images) return false;
   if (f.cap === 'reasoning' && !m.supports_reasoning) return false;
   if (f.cap === 'default' && !m.is_default) return false;
+  if (f.cap === 'auto' && !MD_AUTO_MODELS.has(String(m.id || '').replace(/^[a-z]+:/, ''))) return false;
+  if (f.cap === 'only_reasoning' && !m.only_reasoning) return false;
   if (f.effort === 'off') {
     if (!m.can_disable_thinking) return false;
   } else if (f.effort && !(m.supported_efforts || []).includes(f.effort)) {
     return false;
   }
   const factor = m.promo_factor == null ? null : Number(m.promo_factor);
-  if (f.promo === 'promo' && factor == null && !m.promo_label) return false;
-  if (f.promo === 'free' && !(factor === 0)) return false;
-  if (f.promo === 'discount' && !(factor != null && factor > 0)) return false;
+  const promoActive = !!m.promo_active;
+  if (f.promo === 'promo' && !(promoActive && (factor != null || m.promo_label))) return false;
+  if (f.promo === 'free' && !(promoActive && factor === 0)) return false;
+  if (f.promo === 'discount' && !(promoActive && factor != null && factor > 0)) return false;
   return true;
 }
 
@@ -1609,33 +1627,76 @@ function mdAvailabilityTag(m) {
   return ' <span class="tag ' + av.cls + ' md-avail" title="' + esc(av.tip) + '">' + esc(av.label) + '</span>';
 }
 
-// mdRowHtml 单个模型行（纯渲染，便于独立测试）。
+// mdRowHtml 单个模型行（纯渲染，便于独立测试）：列与官方 5.12.3 侧边栏模型字段对齐。
 function mdRowHtml(m, pr) {
   const eff = (m.supported_efforts || []).slice();
-  if (m.can_disable_thinking && eff.length && !eff.includes('off')) eff.push('off（可关）');
-  const effs = eff.length ? eff.map(e => '<span class="tag warn">' + esc(e) + '</span>').join(' ')
-    : '<span style="color:var(--ink-3);font-size:12.5px">' + (m.supports_reasoning ? '固定档 · 默认 ' + esc(m.default_effort || '?') : '不支持思考') + '</span>';
-  // 能力徽标：默认模型 / 工具调用 / 视觉 / 纯推理（上游目录全字段透出，缺失不显示）
+  // 官方档位：有 supportedEfforts 时按中文标签展示；为空 = 仅思考开关（无强度选择）。
+  const effs = eff.length
+    ? eff.map(e => '<span class="tag warn" title="' + esc(e) + '">' + esc(mdEffortLabel(e)) + '</span>').join(' ')
+    : (m.supports_reasoning
+        ? '<span class="tag mute" title="官方未下发 supportedEfforts：模型选择器只展示思考开关">仅思考开关</span>'
+        : '<span style="color:var(--ink-3);font-size:12.5px">不支持思考</span>');
+  const bareId = String(m.id || '').replace(/^[a-z]+:/, '');
   const caps = [];
   if (m.is_default) caps.push('<span class="tag ok">默认</span>');
+  if (MD_AUTO_MODELS.has(bareId)) caps.push('<span class="tag ok">自动模式</span>');
   if (m.supports_tool_call) caps.push('<span class="tag warn">工具</span>');
-  if (m.supports_images) caps.push('<span class="tag warn">视觉</span>');
-  if (m.supports_reasoning && !m.can_disable_thinking) caps.push('<span class="tag warn">思考常开</span>');
-  const capHtml = caps.length ? '<div class="id" style="margin-top:2px">' + caps.join(' ') + '</div>' : '';
-  const tip = m.description ? ' title="' + esc(m.description) + '"' : '';
-  return '<tr><td class="mark" aria-hidden="true"><i></i></td><td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div>' + capHtml + '</td>' +
+  if (m.supports_images) caps.push('<span class="tag warn"' + (m.disabled_multimodal ? ' title="disabledMultimodal=true"' : '') + '>识图' + (m.disabled_multimodal ? '（禁用）' : '') + '</span>');
+  if (m.only_reasoning) caps.push('<span class="tag mute">仅思考</span>');
+  if (m.supports_reasoning) caps.push(m.can_disable_thinking ? '<span class="tag mute">可关思考</span>' : '<span class="tag warn">思考常开</span>');
+  if (m.supports_extra) caps.push('<span class="tag mute">扩展</span>');
+  const capsHtml = caps.length ? caps.join(' ') : '<span style="color:var(--ink-3)">—</span>';
+  const desc = m.description || m.description_en || '';
+  const descHtml = desc
+    ? '<div style="max-width:320px;white-space:normal;font-size:12.5px;line-height:1.4">' + esc(desc) + '</div>' + (m.summary ? '<div class="note">' + esc(m.summary) + '</div>' : '')
+    : '<span style="color:var(--ink-3)">—</span>';
+  const def = m.default_effort
+    ? '<span class="tag ok" title="默认思考档位：' + esc(m.default_effort) + '">' + esc(mdEffortLabel(m.default_effort)) + ' <span style="opacity:.6;font-size:11px">' + esc(m.default_effort) + '</span></span>'
+    : '<span style="color:var(--ink-3)">—</span>';
+  // 关联模型：官方 relatedModels（lite / reasoning / builtin-lite）。
+  const rel = m.related_models || {};
+  const relParts = [];
+  for (const [k, v] of Object.entries(rel)) {
+    if (!v) continue;
+    const target = mdAll.find(x => String(x.id).replace(/^[a-z]+:/, '') === v);
+    const name = target && target.name && target.name !== v ? target.name + '（' + v + '）' : v;
+    relParts.push('<div class="note" title="' + esc(k + ' → ' + v) + '">' + esc(k) + ' → ' + esc(name) + '</div>');
+  }
+  const relHtml = relParts.length ? relParts.join('') : '<span style="color:var(--ink-3)">—</span>';
+  const others = [];
+  if (m.vendor) others.push('vendor: ' + m.vendor);
+  if ((m.tags || []).length) others.push('tags: ' + m.tags.join(', '));
+  if ((m.labels || []).length) others.push('labels: ' + m.labels.join(', '));
+  if ((m.aliases || []).length) others.push('aliases: ' + m.aliases.join(', '));
+  if (m.temperature != null) others.push('temperature: ' + m.temperature);
+  if (m.top_p != null) others.push('top_p: ' + m.top_p);
+  if (m.top_k != null) others.push('top_k: ' + m.top_k);
+  if (m.repetition_penalty != null) others.push('repetition_penalty: ' + m.repetition_penalty);
+  if ((m.context_windows || []).length > 1) others.push('context windows: ' + m.context_windows.map(x => fmtK(x)).join(' / '));
+  if (m.tool_mode) others.push('toolMode: ' + m.tool_mode);
+  if (m.reasoning_summary) others.push('summary: ' + m.reasoning_summary);
+  const otherHtml = others.length
+    ? '<div class="note" style="max-width:280px;white-space:normal">' + esc(others.join(' · ')) + '</div>'
+    : '<span style="color:var(--ink-3)">—</span>';
+  const tip = desc ? ' title="' + esc(desc) + '"' : '';
+  return '<tr><td class="mark" aria-hidden="true"><i></i></td>' +
+    '<td class="who"' + tip + '><div class="nm"><span class="mid">' + esc(m.id) + '</span>' + mdAvailabilityTag(m) + '</div><div class="id">' + esc(m.name || '') + '</div></td>' +
+    '<td>' + descHtml + '</td>' +
     '<td class="num">' + rateCell(m) + '</td>' +
-    '<td>' + (m.default_effort ? '<span class="tag ok">' + esc(m.default_effort) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
+    '<td>' + def + '</td>' +
     '<td class="efs" style="white-space:normal">' + effs + '</td>' +
-    '<td class="num">' + (m.context_length ? Math.round(m.context_length / 1000) + 'K' : '—') + '</td>' +
-    outCell(m, pr) + '</tr>';
+    '<td style="white-space:normal">' + capsHtml + '</td>' +
+    '<td class="num">' + (m.context_length ? fmtK(m.context_length) : '—') + (m.max_allowed_size ? '<div class="note">最大 ' + fmtK(m.max_allowed_size) + '</div>' : '') + '</td>' +
+    outCell(m, pr) +
+    '<td>' + relHtml + '</td>' +
+    '<td>' + otherHtml + '</td></tr>';
 }
 
 function renderModels() {
   const tb = $('mdBody');
   const list = mdSortList(mdAll.filter(m => mdMatch(m)));
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="7"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="11"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
   } else {
     tb.innerHTML = list.map(m => mdRowHtml(m, mdProbeOf(m.id))).join('');
   }

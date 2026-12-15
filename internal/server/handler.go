@@ -510,19 +510,27 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 		entry["name"] = mi.Name
 	}
 	if mi.Description != "" {
-		// 积分倍率前缀：从 "x0.05 credits" / "x0.29" 等格式提取纯数字，
-		// 统一为 "[x0.05 credit]" 前缀拼入 description，方便下游面板直接展示。
-		if mi.Credits != "" {
-			entry["description"] = fmtCreditsPrefix(mi.Credits) + " " + mi.Description
-		} else {
-			entry["description"] = mi.Description // descriptionZh 中文描述
-		}
+		// 与官方模型选择器一致：description 用原始 descriptionZh，不再拼积分前缀
+		//（倍率单独放 credits 字段，避免前缀污染下游展示/搜索）。
+		entry["description"] = mi.Description
+	}
+	if mi.DescriptionEn != "" {
+		entry["description_en"] = mi.DescriptionEn
+	}
+	if mi.Summary != "" {
+		entry["summary"] = mi.Summary
 	}
 	if mi.Credits != "" {
 		entry["credits"] = mi.Credits // 积分倍率原文（如 "x0.05"），仅展示
 	}
 	if len(mi.Tags) > 0 {
 		entry["tags"] = mi.Tags
+	}
+	if len(mi.Labels) > 0 {
+		entry["labels"] = mi.Labels
+	}
+	if len(mi.RelatedModels) > 0 {
+		entry["related_models"] = mi.RelatedModels
 	}
 	if mi.Vendor != "" {
 		entry["vendor"] = mi.Vendor
@@ -532,6 +540,15 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 	}
 	if mi.SupportsImages {
 		entry["supports_images"] = true // 多模态能力透出
+	}
+	if mi.DisabledMultimodal {
+		entry["disabled_multimodal"] = true
+	}
+	if mi.SupportsExtra {
+		entry["supports_extra"] = true
+	}
+	if mi.ToolMode != "" {
+		entry["tool_mode"] = mi.ToolMode
 	}
 	if mi.SupportsReasoning {
 		entry["supports_reasoning"] = true
@@ -547,6 +564,30 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 	}
 	if mi.MaxAllowedSize > 0 {
 		entry["max_allowed_size"] = mi.MaxAllowedSize
+	}
+	if len(mi.ContextWindows) > 0 {
+		entry["context_windows"] = mi.ContextWindows
+	}
+	if mi.DefaultContextWindow > 0 {
+		entry["default_context_window"] = mi.DefaultContextWindow
+	}
+	if mi.IconURL != "" {
+		entry["icon_url"] = mi.IconURL
+	}
+	if len(mi.Aliases) > 0 {
+		entry["aliases"] = mi.Aliases
+	}
+	if mi.Temperature != nil {
+		entry["temperature"] = *mi.Temperature
+	}
+	if mi.TopP != nil {
+		entry["top_p"] = *mi.TopP
+	}
+	if mi.TopK != nil {
+		entry["top_k"] = *mi.TopK
+	}
+	if mi.RepetitionPenalty != nil {
+		entry["repetition_penalty"] = *mi.RepetitionPenalty
 	}
 	if mi.ReasoningEffort != "" {
 		entry["reasoning_effort"] = mi.ReasoningEffort
@@ -590,18 +631,15 @@ func (h *Handler) modelList() []map[string]any {
 		}
 		// 上游模型对象全字段透出（name/描述/标签/倍率/能力旗标等，空值省略）。
 		entry = applyModelInfoFields(entry, mi)
-		// effort 能力透出——远端 supportedEfforts 权威，缺失落到 CN 静态兜底表
-		// （客户端可发现档位，不再盲传）。无档位 → 省略字段。
+		// effort 能力透出——官方口径：supportedEfforts 为空时不展示强度选择（只
+		// 有思考开关），不再用静态兜底表/实测全集扩成 6 档；default effort 始终
+		// 透出（官方模型选择器/请求默认使用它）。
 		efforts, def := upstream.EffortListing("cn", mi.ID, mi.Efforts, mi.DefaultEffort)
-		if efforts == nil && mi.SupportsReasoning {
-			// 目录没给档位但模型明确支持推理：暴露实测全集（上游只校验枚举，不按模型限制）。
-			efforts, def = upstream.MeasuredEfforts, "high"
-		}
-		if efforts != nil {
+		if len(efforts) > 0 {
 			entry["reasoning_supported_efforts"] = efforts
-			if def != "" {
-				entry["reasoning_default_effort"] = def
-			}
+		}
+		if def != "" && mi.SupportsReasoning {
+			entry["reasoning_default_effort"] = def
 		}
 		out = append(out, entry)
 		sources = append(sources, "cn")
@@ -639,17 +677,13 @@ func (h *Handler) modelList() []map[string]any {
 			if mo, ok := upstream.MaxOutputTokensListingV4(id, remoteOut, h.cfg.Upstream.HTTP); ok {
 				entry["max_output_tokens"] = mo
 			}
+			// 官方口径：远端 supportedEfforts 为空时不展示强度选择。
 			efforts, def := upstream.EffortListing("global", id, globalEfforts[id], globalDefaults[id])
-			if efforts == nil {
-				if gi, ok := globalInfos[id]; ok && gi.SupportsReasoning {
-					efforts, def = upstream.MeasuredEfforts, "high"
-				}
-			}
-			if efforts != nil {
+			if len(efforts) > 0 {
 				entry["reasoning_supported_efforts"] = efforts
-				if def != "" {
-					entry["reasoning_default_effort"] = def
-				}
+			}
+			if def != "" {
+				entry["reasoning_default_effort"] = def
 			}
 			out = append(out, entry)
 			sources = append(sources, "global")

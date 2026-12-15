@@ -85,28 +85,27 @@ func staticEffortCap(realm, model string) effortCap {
 // 注意 off 不在集合内：两域实测均 400（国内 11133、国际 11-128）。
 var MeasuredEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-// EffortListing 计算模型在 /v1/models 应暴露的 effort 能力。
+// EffortListing 计算模型在 /v1/models 与面板应暴露的 effort 能力。
 //
-// 语义（2026-10-25 实测后收敛）：
-//   - 模型有「支持推理」的证据（远端 supportedEfforts 非空，或静态兜底表有条目）
-//     → 暴露实测全集 MeasuredEfforts；
-//   - 默认档：远端 defaultEffort 优先，其次静态表 defaultEffort，都没有回落 "high"；
-//   - 无任何证据 → nil（调用方省略字段，不输出空数组，避免宣称不支持的档位）。
-//
-// 保留 remoteEfforts 参数：它是「该模型确实支持推理」的证据来源之一，但不再作为
-// 档位白名单使用（实测证明白名单比上游实际接受范围窄，会导致 max 被无谓降级）。
+// 官方口径（5.12.3 桌面端 /v3/config 实测）：supportedEfforts 是官方模型选择器
+// 实际展示的强度档位；为空表示只展示思考开关、不展示强度选择。因此这里不再用
+// 静态兜底表或实测全集扩档——之前把它们全部显示成 6 档与官方界面不一致
+// （例：deepseek-v4.1-flash 官方只有 low/high/max，glm-5.2 只有 high/xhigh）。
+// 默认档：远端 defaultEffort 优先；缺失或不在列表时用 high（若在列表），否则取最后一档。
 func EffortListing(realm, model string, remoteEfforts []string, remoteDefault string) (efforts []string, defaultEffort string) {
-	static := staticEffortCap(realm, model)
-	if len(remoteEfforts) == 0 && len(static.efforts) == 0 {
-		return nil, ""
+	if len(remoteEfforts) == 0 {
+		// 无 supportedEfforts：只保留 default（官方模型选择器仍会显示思考开关/默认档）。
+		return nil, remoteDefault
 	}
-	efforts = append([]string(nil), MeasuredEfforts...)
+	efforts = append([]string(nil), remoteEfforts...)
 	def := remoteDefault
 	if def == "" {
-		def = static.defaultEffort
-	}
-	if def == "" || !containsEffort(efforts, def) {
-		def = "high"
+		// 官方 defaultEffort 缺失时保守取 high（若在列表），否则取最后一档。
+		if containsEffort(efforts, "high") {
+			def = "high"
+		} else {
+			def = efforts[len(efforts)-1]
+		}
 	}
 	return efforts, def
 }

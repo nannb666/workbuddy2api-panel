@@ -139,8 +139,9 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 					t.Errorf("personal/models UA = %q want FetchAgent/2", got)
 				}
 			case strings.HasSuffix(r.URL.Path, "/v3/config"):
-				if got := r.Header.Get("User-Agent"); got != codeBuddyIDEUA {
-					t.Errorf("v3/config UA = %q want %s", got, codeBuddyIDEUA)
+				// 5.12.3：/v3/config 与 chat 同 UA（配置覆盖生效），不再固定 IDE UA。
+				if got := r.Header.Get("User-Agent"); got != "FetchAgent/2" {
+					t.Errorf("v3/config UA = %q want FetchAgent/2", got)
 				}
 				return jsonResp(200, `{"code":0,"data":{"models":[]}}`), nil
 			default:

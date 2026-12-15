@@ -1004,12 +1004,37 @@ func TestChatModelForbiddenByAccountTypeReturns404(t *testing.T) {
 }
 
 func TestModelsEndpoint(t *testing.T) {
-	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: upstream.New()})
+	// 5.12.3 起 /v3/config 走官方桌面端口径；用假上游返回官方形状的目录
+	//（models + agents.cli.models），避免测试直连真实网络。
+	dynamicModelsCache.Lock()
+	dynamicModelsCache.ids = nil
+	dynamicModelsCache.fetched = time.Time{}
+	dynamicModelsCache.lastFail = time.Time{}
+	dynamicModelsCache.Unlock()
+	const cfg = `{"code":0,"data":{"models":[
+		{"id":"glm-5.2","name":"GLM-5.2","maxInputTokens":1000000,"maxOutputTokens":64000,"credits":"x0.79","supportsImages":true,"supportsToolCall":true,"supportsReasoning":true,"onlyReasoning":true,"reasoning":{"effort":"high","canDisableThinking":true,"supportedEfforts":["high","xhigh"]}},
+		{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash","maxInputTokens":1000000,"maxOutputTokens":128000,"credits":"x0.11","supportsImages":true,"supportsToolCall":true,"supportsReasoning":true,"onlyReasoning":true,"reasoning":{"effort":"high","canDisableThinking":true,"supportedEfforts":["low","high","max"]}},
+		{"id":"fast-model","name":"快速","maxInputTokens":300000,"maxOutputTokens":48000,"credits":"x0.15","supportsImages":true,"supportsToolCall":true,"supportsReasoning":true,"onlyReasoning":true,"reasoning":{"effort":"medium"}},
+		{"id":"m1","name":"M1","maxInputTokens":128000,"maxOutputTokens":8192,"credits":"x0.1"},
+		{"id":"m2","name":"M2","maxInputTokens":128000,"maxOutputTokens":8192,"credits":"x0.2"}
+	],"agents":[{"name":"cli","models":["glm-5.2","deepseek-v4.1-flash","fast-model","m1","m2"]}]}}`
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(cfg))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"models":[],"agents":[]}}`))}, nil
+		})},
+		ChatBaseCN: "https://fake.example",
+	}
+	h := NewHandler(Config{Pool: testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999}), Upstream: up})
 	req := httptest.NewRequest("GET", "/v1/models", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
-		t.Fatalf("code=%d", rec.Code)
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	var resp map[string]any
 	json.Unmarshal(rec.Body.Bytes(), &resp)
@@ -1017,13 +1042,27 @@ func TestModelsEndpoint(t *testing.T) {
 		t.Errorf("object=%v", resp["object"])
 	}
 	data := resp["data"].([]any)
-	if len(data) < 5 {
-		t.Errorf("models count=%d", len(data))
+	if len(data) != 5 {
+		t.Errorf("models count=%d want 5", len(data))
 	}
 	found := false
 	for _, m := range data {
-		if m.(map[string]any)["id"] == "cn:glm-5.2" {
+		mm := m.(map[string]any)
+		if mm["id"] == "cn:glm-5.2" {
 			found = true
+			// 档位按官方 supportedEfforts 透出（不再扩成 6 档）。
+			eff, _ := mm["reasoning_supported_efforts"].([]any)
+			if len(eff) != 2 {
+				t.Errorf("glm-5.2 efforts=%v want [high xhigh]", mm["reasoning_supported_efforts"])
+			}
+		}
+		if mm["id"] == "cn:fast-model" {
+			if _, has := mm["reasoning_supported_efforts"]; has {
+				t.Errorf("fast-model 不应有 reasoning_supported_efforts（官方只给默认 effort）: %v", mm)
+			}
+			if mm["reasoning_default_effort"] != "medium" {
+				t.Errorf("fast-model default effort=%v want medium", mm["reasoning_default_effort"])
+			}
 		}
 	}
 	if !found {

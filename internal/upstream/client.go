@@ -1470,22 +1470,53 @@ type ModelInfo struct {
 	ReasoningEffort    string   // reasoning.effort 推理模式（与 supportedEfforts 数组不同源）
 	ReasoningSummary   string   // reasoning.summary 推理摘要模式（如 "auto"）
 
-	// 优惠（modelPromotions，/v3/config data.modelPromotions）：Credits 是**牌价**
-	//（转正后基准倍率），Promo* 是当前生效的限时优惠——面板据此显示「生效价 +
-	// 标签 + 牌价」。PromoFactor 为 nil 表示无 machine-readable 折扣（如「错峰
-	// 使用」只有时段文案无 factor），仅挂标签/提示。
+	// Promotion 官方 modelPromotions 选中并生效的促销（最高优先级）。
+	// PromoFactor 为 nil 表示无 machine-readable 折扣（如「错峰使用」只有时段文案
+	// 无 factor），仅挂标签/提示。
+	PromoActive  bool     // 该促销当前是否落在生效窗口内
+	PromoKind    string   // "discount" 等
 	PromoFactor  *float64 // 折扣系数（0=限时免费，0.5=五折）；nil=无
 	PromoCredits string   // 折扣后倍率原文（如 "0x" / "0.50x"），仅展示
-	PromoLabel   string   // 徽章文案（限时免费 / 夜间折扣 / 错峰使用）
-	PromoNote    string   // hover 说明原文（含时段/日期描述）
+	PromoLabel   string   // 徽章文案（中文）
+	PromoNote    string   // hover 说明原文（中文）
+	// 官方促销展示扩展字段（5.12.3 桌面端实测）。
+	PromoBadgeShort   string // 徽章短文案
+	PromoBadgeDisplay string // "always" 等：非生效时段是否也显示徽章
+	PromoColor        string // 徽章颜色（#009273）
+	PromoDisplayMode  string // 折扣显示方式（strikethrough 划线）
+	PromoActionLabel  string // 促销动作文案（去使用）
+	PromoTextZh       string // hover 说明中文（与 PromoNote 同源）
+	PromoPriority     int
+	PromoTrackKey     string
 	// GenerationKind 媒体生成类型（"image"/"video"），仅旁路留存设置（见 images.go）。
 	GenerationKind string
+
+	// 官方目录其余字段（5.12.3 桌面端 /v3/config 实测，面板逐项展示对齐）。
+	DescriptionEn        string
+	Summary              string
+	Labels               []string
+	RelatedModels        map[string]string
+	IconURL              string
+	IconID               string
+	Aliases              []string
+	Temperature          *float64
+	TopP                 *float64
+	TopK                 *float64
+	RepetitionPenalty    *float64
+	DisabledMultimodal   bool
+	SupportsExtra        bool
+	ToolMode             string
+	VideoGeneration      json.RawMessage
+	ContextWindows       []int64 // contextWindow.supportedLengths
+	DefaultContextWindow int64   // contextWindow.defaultLength
+	ModelType            string
+	Tier                 string
 }
 
 // dynModelEntry 上游模型目录（CN /console 与 global /v2 同构）的单条模型解析形态，
-// FetchModels 与 global_models.go 的探测共用。iconUrl/descriptionEn/生成参数等
-// 按「不透出」原则不解析。modelInfo() 是 dynEntry→ModelInfo 映射的单一事实来源，
-// 杜绝两域映射漂移。
+// FetchModels 与 global_models.go 的探测共用。5.12.3 桌面端 /v3/config 实测字段
+// 全量解析（官方侧边栏模型选择器展示的字段都在这里）。modelInfo() 是
+// dynEntry→ModelInfo 映射的单一事实来源，杜绝两域映射漂移。
 type dynModelEntry struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -1494,35 +1525,69 @@ type dynModelEntry struct {
 	ModelID         string   `json:"modelId"`
 	Model           string   `json:"model"`
 	Description     string   `json:"descriptionZh"`
+	DescriptionEn   string   `json:"descriptionEn"`
+	Summary         string   `json:"summary"`
 	Credits         string   `json:"credits"`
 	Tags            []string `json:"tags"`
+	Labels          []string `json:"labels"`
 	Vendor          string   `json:"vendor"`
 	IsDefault       bool     `json:"isDefault"`
 	MaxInputTokens  int64    `json:"maxInputTokens"`
 	MaxOutputTokens int64    `json:"maxOutputTokens"`
 	MaxAllowedSize  int64    `json:"maxAllowedSize"`
 	Disabled        bool     `json:"disabled"`
+	DisabledReason  string   `json:"disabledReason"`
 	SupportsImages  bool     `json:"supportsImages"`
 	SupportsReason  bool     `json:"supportsReasoning"`
 	SupportsTool    bool     `json:"supportsToolCall"`
 	OnlyReasoning   bool     `json:"onlyReasoning"`
-	Reasoning       struct {
+
+	// 5.12.3 桌面端 /v3/config 新增字段。
+	DisabledMultimodal bool            `json:"disabledMultimodal"`
+	SupportsExtra      bool            `json:"supportsExtra"`
+	ToolMode           string          `json:"toolMode"`
+	IconURL            string          `json:"iconUrl"`
+	IconID             string          `json:"iconId"`
+	Aliases            []string        `json:"aliases"`
+	RelatedModels      map[string]string `json:"relatedModels"`
+	Temperature        *float64        `json:"temperature"`
+	TopP               *float64        `json:"top_p"`
+	TopK               *float64        `json:"top_k"`
+	RepetitionPenalty  *float64        `json:"repetition_penalty"`
+	VideoGeneration    json.RawMessage `json:"videoGeneration"`
+	ModelType          string          `json:"modelType"`
+	Tier               string          `json:"tier"`
+	ContextWindow      *struct {
+		SupportedLengths []int64 `json:"supportedLengths"`
+		DefaultLength    int64   `json:"defaultLength"`
+	} `json:"contextWindow"`
+	CanDisableThinking *bool `json:"canDisableThinking"`
+
+	Reasoning struct {
 		Effort             string   `json:"effort"`
 		Summary            string   `json:"summary"`
 		DefaultEffort      string   `json:"defaultEffort"`
-		CanDisableThinking bool     `json:"canDisableThinking"`
+		CanDisableThinking *bool    `json:"canDisableThinking"`
 		SupportedEfforts   []string `json:"supportedEfforts"`
 	} `json:"reasoning"`
 }
 
 // modelInfo 按解析条目构造 ModelInfo（dynEntry→ModelInfo 映射的单一事实来源）。
 // defaultEffort 新老双键兼容：defaultEffort 优先，缺省回落 effort。
+// canDisableThinking 官方语义：仅显式为 false 才算不可关（未下发按官方客户端
+// resolveModelReasoning 的默认 true 处理）。
 func (m dynModelEntry) modelInfo() ModelInfo {
 	def := m.Reasoning.DefaultEffort
 	if def == "" {
 		def = m.Reasoning.Effort
 	}
-	return ModelInfo{
+	canDisable := true
+	if m.Reasoning.CanDisableThinking != nil {
+		canDisable = *m.Reasoning.CanDisableThinking
+	} else if m.CanDisableThinking != nil {
+		canDisable = *m.CanDisableThinking
+	}
+	mi := ModelInfo{
 		ID:                 m.ID,
 		Name:               m.Name,
 		ContextWindow:      m.MaxInputTokens,
@@ -1531,18 +1596,40 @@ func (m dynModelEntry) modelInfo() ModelInfo {
 		DefaultEffort:      def,
 		SupportsImages:     m.SupportsImages,
 		Description:        m.Description,
+		DescriptionEn:      m.DescriptionEn,
+		Summary:            m.Summary,
 		Credits:            m.Credits,
 		Tags:               m.Tags,
+		Labels:             m.Labels,
 		Vendor:             m.Vendor,
 		IsDefault:          m.IsDefault,
 		SupportsReasoning:  m.SupportsReason,
 		SupportsToolCall:   m.SupportsTool,
 		OnlyReasoning:      m.OnlyReasoning,
 		MaxAllowedSize:     m.MaxAllowedSize,
-		CanDisableThinking: m.Reasoning.CanDisableThinking,
+		CanDisableThinking: canDisable,
 		ReasoningEffort:    m.Reasoning.Effort,
 		ReasoningSummary:   m.Reasoning.Summary,
+		RelatedModels:      m.RelatedModels,
+		IconURL:            m.IconURL,
+		IconID:             m.IconID,
+		Aliases:            m.Aliases,
+		Temperature:        m.Temperature,
+		TopP:               m.TopP,
+		TopK:               m.TopK,
+		RepetitionPenalty:  m.RepetitionPenalty,
+		DisabledMultimodal: m.DisabledMultimodal,
+		SupportsExtra:      m.SupportsExtra,
+		ToolMode:           m.ToolMode,
+		VideoGeneration:    m.VideoGeneration,
+		ModelType:          m.ModelType,
+		Tier:               m.Tier,
 	}
+	if m.ContextWindow != nil {
+		mi.ContextWindows = m.ContextWindow.SupportedLengths
+		mi.DefaultContextWindow = m.ContextWindow.DefaultLength
+	}
+	return mi
 }
 
 // nonChatModel 判定是否非对话模型（应从模型列表过滤掉）。
@@ -1628,7 +1715,15 @@ func (c *Client) FetchModels(a *auth.Auth) ([]ModelInfo, error) {
 	if enterprise.err != nil {
 		log.Printf("WARN: [upstream] fetch models: enterprise endpoint failed (v3/config only): %v", enterprise.err)
 	}
-	out := mergeModelInfos(v3.infos, enterprise.infos)
+	// 官方口径：/v3/config（桌面端）的 agents.cli.models 就是侧边栏模型列表，
+	// 以它为准；/console 企业端点只在 v3 失败时兜底，避免把 auto/wb-lite 等
+	// 侧边栏不展示的条目重新混进来。
+	var out []ModelInfo
+	if len(v3.infos) > 0 {
+		out = v3.infos
+	} else {
+		out = enterprise.infos
+	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("models api returned empty list")
 	}
@@ -1753,21 +1848,35 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 	return out, nil
 }
 
-// fetchV3Models 单路探测 /v3/config（IDE UA 完整能力版，见 codeBuddyIDEUA）。
-// v3 面取全量 models（不按 agents[cli] 过滤，与 global 探测口径一致），按同一
-// nonChatModel 规则剔除非对话条目（selected 会选模型报 code=11102）。
-// 失败返回错误（调用方降级为仅企业端点）。
+// fetchV3Models 单路探测 /v3/config（官方 5.12.3 桌面端口径）：
+//   - 请求头与官方桌面客户端一致（UA + X-Client-* + X-Agent-* + X-IDE-*），
+//     本包的 chat 请求也用同一套 UA/版本，目录与真实可用能力同源；
+//   - 有 data.agents[cli].models 时以它为准（官方模型选择器/侧边栏展示的就是
+//     这份列表，顺序也按它），不再把 62 条全量 models 塞给客户端；
+//   - 无 cli 列表（异常/旧上游）才退回 data.models 全量（仍过滤 nonChatModel）。
+// 该端点对 UA 敏感：必须带 WorkBuddy/CodeBuddy 版本，否则 400 code=12403。
 func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
-	byID, err := c.fetchV3ConfigModelMap(a, codeBuddyIDEUA)
+	res, err := c.fetchV3Config(a, "")
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ModelInfo, 0, len(byID))
-	for _, mi := range byID {
-		if nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
-			continue
+	out := make([]ModelInfo, 0, len(res.Models))
+	if len(res.CLIModels) > 0 {
+		byID := make(map[string]ModelInfo, len(res.Models))
+		for _, mi := range res.Models {
+			byID[mi.ID] = mi
 		}
-		out = append(out, mi)
+		for _, id := range res.CLIModels {
+			if mi, ok := byID[id]; ok && !nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
+				out = append(out, mi)
+			}
+		}
+	} else {
+		for _, mi := range res.Models {
+			if !nonChatModel(mi.ID, mi.MaxTokens, mi.Tags) {
+				out = append(out, mi)
+			}
+		}
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("v3/config returned empty models")
@@ -1775,38 +1884,64 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 	return out, nil
 }
 
-// v3ModelPromotion /v3/config data.modelPromotions 单条优惠定义（2026-09-23 实测
-// 7 条：deepseek 系错峰五折、glm-5.2 夜间五折、hy3 与 hy4-preview-f 限时免费）。
-// discount 只在部分条目上存在：有 factor 的可算生效价；「错峰使用」类只有时段
-// 文案（factor 藏在 hover 文本里，无机器可读值），仅透出标签与说明。
+// v3ModelPromotion /v3/config data.modelPromotions 单条优惠定义（5.12.3 桌面端实测
+// 6 条，完整字段与官方客户端 buildModelPromotionDisplay 对齐）。
 type v3ModelPromotion struct {
-	Enabled  bool     `json:"enabled"`
-	Priority int      `json:"priority"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Enabled  bool   `json:"enabled"`
+	Priority int    `json:"priority"`
 	ModelIDs []string `json:"modelIds"`
+	TrackKey string   `json:"trackKey"`
 	Badge    *struct {
-		Label string `json:"label"`
+		Label        string `json:"label"`
+		LabelEn      string `json:"labelEn"`
+		ShortLabel   string `json:"shortLabel"`
+		ShortLabelEn string `json:"shortLabelEn"`
+		Color        string `json:"color"`
+		Icon         string `json:"icon"`
+		Display      string `json:"display"`
 	} `json:"badge"`
 	Discount *struct {
 		DiscountedCredits string  `json:"discountedCredits"`
 		Factor            float64 `json:"factor"`
+		DisplayMode       string  `json:"displayMode"`
 	} `json:"discount"`
 	Hover *struct {
 		TextZh string `json:"textZh"`
+		TextEn string `json:"textEn"`
+		Action *struct {
+			LabelZh string `json:"labelZh"`
+			LabelEn string `json:"labelEn"`
+			Type    string `json:"type"`
+		} `json:"action"`
 	} `json:"hover"`
 	Schedule *struct {
 		Daily []struct {
 			Start string `json:"start"` // "23:00"
 			End   string `json:"end"`   // "7:50"（可跨午夜）
 		} `json:"daily"`
-		Timezone   string `json:"timezone"`  // 实测恒 Asia/Shanghai
+		Timezone   string `json:"timezone"`  // 官方下发 Asia/Shanghai
 		ValidFrom  string `json:"validFrom"` // RFC3339，可缺省
 		ValidUntil string `json:"validUntil"`
 	} `json:"schedule"`
 }
 
-// promoZone 优惠时区：上游恒 Asia/Shanghai（UTC+8 无夏令时），用 FixedZone 免依赖
+// promoZone 优惠时区兜底：上游恒 Asia/Shanghai（UTC+8 无夏令时），用 FixedZone 免依赖
 // 系统 tzdata（Windows 无 IANA 库时 LoadLocation 会失败）。
 var promoZone = time.FixedZone("CST", 8*3600)
+
+// promoLocation 取优惠 schedule.timezone 对应的时区；解析失败回落固定 UTC+8。
+func promoLocation(name string) *time.Location {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "Asia/Shanghai" {
+		return promoZone
+	}
+	if loc, err := time.LoadLocation(name); err == nil {
+		return loc
+	}
+	return promoZone
+}
 
 // promoClock 解析 "HH:MM" 为当日分钟数；坏值返回 (-1, false)。
 func promoClock(hhmm string) (int, bool) {
@@ -1823,7 +1958,8 @@ func promoClock(hhmm string) (int, bool) {
 }
 
 // promoActive 评估优惠在 now 是否生效：enabled + validFrom/validUntil 内 + 落在
-// 任一 daily 窗口（支持跨午夜，如 23:00→7:50）。schedule 为 nil 视为全天生效。
+// schedule.timezone 的任一 daily 窗口（支持跨午夜，如 23:00→7:50）。
+// schedule 为 nil 视为全天生效。
 func promoActive(p *v3ModelPromotion, now time.Time) bool {
 	if !p.Enabled {
 		return false
@@ -1842,7 +1978,8 @@ func promoActive(p *v3ModelPromotion, now time.Time) bool {
 			}
 		}
 		if len(sc.Daily) > 0 {
-			cur := now.Hour()*60 + now.Minute()
+			local := now.In(promoLocation(sc.Timezone))
+			cur := local.Hour()*60 + local.Minute()
 			inWindow := false
 			for _, w := range sc.Daily {
 				st, ok1 := promoClock(w.Start)
@@ -1868,45 +2005,76 @@ func promoActive(p *v3ModelPromotion, now time.Time) bool {
 	return true
 }
 
-// applyModelPromotions 把当前生效的优惠挂到目录条目：同模型多条命中取 priority
-// 最高（实测 glm-5.2 白天 badge-only(50) 与夜间五折(100) 靠 priority+daily 双轨
-// 切换）。无 discount 对象的条目也挂标签/说明（错峰类），PromoFactor 留 nil。
+// applyModelPromotions 按官方 rule 挂优惠：对每个模型选「优先级最高的生效促销」
+// （没有生效的就退回优先级最高的那条，仅用于 display=always 的徽章展示）。
+// 官方 buildModelPromotionDisplay 语义：
+//   - badge 在 display=always 或促销生效时显示；
+//   - discount/hover/action 仅在促销生效时展示；
+//   - 折扣有效价按 discountedCredits 或 factor 计算，缺省显示方式为 strikethrough。
 func applyModelPromotions(out map[string]ModelInfo, promos []v3ModelPromotion) {
 	if len(promos) == 0 || len(out) == 0 {
 		return
 	}
-	now := time.Now().In(promoZone)
-	type cand struct {
-		prio int
-		p    *v3ModelPromotion
-	}
-	best := map[string]cand{}
+	now := time.Now()
+	best := map[string]struct {
+		prio   int
+		active bool
+		p      *v3ModelPromotion
+	}{}
+	// 遍历顺序：先按原始优先级选 active 最高；无 active 时用最高优先级兜底。
 	for i := range promos {
 		p := &promos[i]
-		if !promoActive(p, now) {
+		if !p.Enabled {
 			continue
 		}
+		act := promoActive(p, now)
 		for _, id := range p.ModelIDs {
 			if _, ok := out[id]; !ok {
-				continue // 目录外模型（如同名 global 变体）不挂
+				continue // 目录外模型不挂
 			}
-			if b, seen := best[id]; !seen || p.Priority > b.prio {
-				best[id] = cand{prio: p.Priority, p: p}
+			cur, seen := best[id]
+			if !seen ||
+				(act && !cur.active) ||
+				(act == cur.active && p.Priority > cur.prio) {
+				best[id] = struct {
+					prio   int
+					active bool
+					p      *v3ModelPromotion
+				}{prio: p.Priority, active: act, p: p}
 			}
 		}
 	}
-	for id, c := range best {
+	for id, sel := range best {
 		mi := out[id]
-		if c.p.Badge != nil {
-			mi.PromoLabel = c.p.Badge.Label
+		p := sel.p
+		mi.PromoActive = sel.active
+		mi.PromoKind = p.Kind
+		mi.PromoPriority = p.Priority
+		mi.PromoTrackKey = p.TrackKey
+		// 徽章：display=always 或当前生效时展示。
+		if p.Badge != nil && (sel.active || p.Badge.Display == "always") {
+			mi.PromoLabel = p.Badge.Label
+			mi.PromoBadgeShort = p.Badge.ShortLabel
+			mi.PromoColor = p.Badge.Color
+			mi.PromoBadgeDisplay = p.Badge.Display
 		}
-		if c.p.Hover != nil {
-			mi.PromoNote = c.p.Hover.TextZh
-		}
-		if c.p.Discount != nil {
-			f := c.p.Discount.Factor
-			mi.PromoFactor = &f
-			mi.PromoCredits = c.p.Discount.DiscountedCredits
+		if sel.active {
+			if p.Hover != nil {
+				mi.PromoNote = p.Hover.TextZh
+				mi.PromoTextZh = p.Hover.TextZh
+				if p.Hover.Action != nil {
+					mi.PromoActionLabel = p.Hover.Action.LabelZh
+				}
+			}
+			if p.Discount != nil {
+				f := p.Discount.Factor
+				mi.PromoFactor = &f
+				mi.PromoCredits = p.Discount.DiscountedCredits
+				mi.PromoDisplayMode = p.Discount.DisplayMode
+				if mi.PromoDisplayMode == "" {
+					mi.PromoDisplayMode = "strikethrough"
+				}
+			}
 		}
 		out[id] = mi
 	}
@@ -2023,11 +2191,33 @@ func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 	return "copilot.tencent.com"
 }
 
-// fetchV3ConfigModelMap 拉官方 IDE 配置目录，按模型 id 建能力表。
-// 该端点对 UA 敏感：必须带 CodeBuddy/CodeBuddyIDE 版本，否则 400 code=12403。
-// ua 为该次请求的 User-Agent；空串等价 codeBuddyIDEUA。该端点对 UA 敏感且**不同 UA 下发
-// 不同模型集合**（见 codeBuddyCLIUA 注释），global 探测据此并发两路取并集。
+// v3ConfigResult /v3/config 解析结果：Models 保留上游数组顺序（官方侧边栏顺序
+// 另有 agents.cli.models，由 CLIModels 单独返回）。
+type v3ConfigResult struct {
+	Models    []ModelInfo
+	CLIModels []string
+}
+
+// fetchV3ConfigModelMap 兼容旧调用（global 探测按 UA 多路取并集）：转成 map。
 func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]ModelInfo, error) {
+	res, err := c.fetchV3Config(a, ua)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]ModelInfo, len(res.Models))
+	for _, mi := range res.Models {
+		out[mi.ID] = mi
+	}
+	return out, nil
+}
+
+// fetchV3Config 拉官方 5.12.3 桌面端 /v3/config 完整目录：
+//   - UA 缺省用本包桌面端 UA（与 chat 请求一致）；显式传入用于 global 多路探测；
+//   - 同时带官方桌面身份头（X-Client-* / X-Agent-* / X-IDE-* / Accept-Language），
+//     与真实客户端同形；
+//   - 解析 data.models（保序）、data.agents[cli].models（侧边栏展示列表）、
+//     data.modelPromotions（完整促销）、productFeaturesConfig.ModelTrialBanner（试用模型）。
+func (c *Client) fetchV3Config(a *auth.Auth, ua string) (*v3ConfigResult, error) {
 	req, err := http.NewRequest(http.MethodGet, c.chatBase(a)+"/v3/config", nil)
 	if err != nil {
 		return nil, err
@@ -2042,9 +2232,26 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	req.Header.Set("X-Domain", v3ConfigDomain(a, c.chatBase(a)))
 	req.Header.Set("X-Product", "SaaS")
 	if ua == "" {
-		ua = codeBuddyIDEUA
+		ua = c.userAgent(a)
+		if ua == "" {
+			ua = codeBuddyIDEUA
+		}
 	}
 	req.Header.Set("User-Agent", ua)
+	// 官方桌面端（5.12.3）同形身份头：与 chat 路径同一套版本号，避免目录与
+	// 实际请求能力不一致。
+	if c != nil {
+		c.injectClientIdentityHeaders(req, a)
+		c.injectAgentHeaders(req)
+	}
+	req.Header.Set("X-IDE-Name", "WorkBuddy")
+	req.Header.Set("X-IDE-Type", "WorkBuddy")
+	if c != nil {
+		req.Header.Set("X-IDE-Version", c.clientVersion())
+	}
+	if a != nil {
+		req.Header.Set("Accept-Language", acceptLanguageFor(a))
+	}
 	c.injectCodeBuddyRequest(req)
 	resp, err := c.do(req, a, false)
 	if err != nil {
@@ -2053,7 +2260,7 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		// 读失败 → 传输层错误：半截 body 不进解析（不罚号）。
+		// 读失败 → 传输层错误：半截 body 不进解析（不罚账号）。
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -2063,6 +2270,10 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 		Code int `json:"code"`
 		Data struct {
 			Models []dynModelEntry `json:"models"`
+			Agents []struct {
+				Name   string   `json:"name"`
+				Models []string `json:"models"`
+			} `json:"agents"`
 			// 试用模型横幅：上游把「N 天免费试用」的模型放在这里，**不在 data.models 里**。
 			// 实测 global 侧 hy4-preview-f 只出现在此（modelId=hy4-preview-f、
 			// targetModelId=hy4-preview、trialDays=14），纯 data.models 解析会漏掉它。
@@ -2083,23 +2294,22 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 	if env.Code != 0 {
 		return nil, fmt.Errorf("v3/config code=%d", env.Code)
 	}
+	ordered := make([]ModelInfo, 0, len(env.Data.Models))
 	out := make(map[string]ModelInfo, len(env.Data.Models))
 	for _, m := range env.Data.Models {
 		if strings.TrimSpace(m.ID) == "" {
 			continue
 		}
-		out[m.ID] = m.modelInfo()
+		mi := m.modelInfo()
+		out[m.ID] = mi
+		ordered = append(ordered, mi)
 	}
 	// 补入试用横幅模型（ModelTrialBanner）：上游把「N 天免费试用」的模型只放在这里，
 	// data.models 里没有，故纯目录解析会漏（实测 global 侧 hy4-preview-f 即如此，
 	// 但该模型**实际可调用**）。
 	//
-	// 元数据口径：能力字段（context/maxTokens/efforts/reasoning 等）从 targetModelId
-	// 的既有条目继承——试用版与其转正目标是同族模型，能力应当一致；
-	// 但 **Credits 与 Tags 显式清空**——它们描述的是"转正后"的计费与营销信息
-	// （如 hy4-preview 的 x0.29 与 badge），用在免费试用版上会误导下游展示。
-	//
-	// firstUseTimeKey / trialDays 属**账号级**试用状态，不透出给下游。
+	// 元数据口径：能力字段从 targetModelId 的既有条目继承；Credits 与 Tags 显式清空
+	// ——它们描述的是"转正后"的计费与营销信息，用在免费试用版上会误导下游展示。
 	for _, b := range env.Data.ProductFeaturesConfig.ModelTrialBanner.Banners {
 		id := strings.TrimSpace(b.ModelID)
 		if id == "" {
@@ -2118,16 +2328,27 @@ func (c *Client) fetchV3ConfigModelMap(a *auth.Auth, ua string) (map[string]Mode
 		mi.Credits = ""
 		mi.Tags = nil
 		out[id] = mi
+		ordered = append(ordered, mi)
 	}
-	// 挂当前生效的限时优惠（modelPromotions）：Credits 字段是**牌价**（转正后基准
-	// 倍率，如 hy4-preview-f 的 x0.29），而 WorkBuddy 客户端显示的是生效价（试用/
-	// 折扣窗口内 factor 打折）——面板据此展示「生效价 + 标签 + 牌价」。
+	// 挂当前优惠（modelPromotions）：Credits 字段是**牌价**，Promo* 是生效价与展示。
 	applyModelPromotions(out, env.Data.ModelPromotions)
-
-	if len(out) == 0 {
+	// 用挂完优惠的 map 回填有序列表（applyModelPromotions 只改 Promo* 字段）。
+	for i := range ordered {
+		if mi, ok := out[ordered[i].ID]; ok {
+			ordered[i] = mi
+		}
+	}
+	cli := make([]string, 0, 32)
+	for _, ag := range env.Data.Agents {
+		if ag.Name == "cli" {
+			cli = append(cli, ag.Models...)
+			break
+		}
+	}
+	if len(ordered) == 0 {
 		return nil, fmt.Errorf("v3/config returned empty models")
 	}
-	return out, nil
+	return &v3ConfigResult{Models: ordered, CLIModels: cli}, nil
 }
 
 // UserResource 查询账号积分余额与总额度（所有套餐聚合）。remain 负值钳 0；

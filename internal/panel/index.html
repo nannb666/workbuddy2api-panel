@@ -967,7 +967,7 @@ socks5://user:pass@host:port"></textarea></label>
     <section class="view" id="view-models" hidden>
       <div class="box">
         <header>
-          <h3>模型能力 <span class="hint">max_tokens bug已修复目前可以正常透传最大输出,但是官方返回的最大输出仅为参考，不保证完全正确
+          <h3>模型与档位 <span class="hint">数据与官方 5.12.3 桌面端 /v3/config 同源（agents.cli 侧边栏口径）：说明、积分倍率与促销、思考档位、识图/工具能力、关联模型全部对齐官方
           </span></h3>
           <span class="grow"></span>
           <span class="note" id="mdNote">实时查询上游</span>
@@ -983,18 +983,21 @@ socks5://user:pass@host:port"></textarea></label>
           <select id="mdCap" aria-label="按能力筛选">
             <option value="">全部能力</option>
             <option value="tool">支持工具调用</option>
-            <option value="vision">支持视觉</option>
+            <option value="vision">支持图片输入</option>
             <option value="reasoning">支持思考</option>
             <option value="default">默认模型</option>
+            <option value="auto">自动模式</option>
+            <option value="only_reasoning">仅思考模型</option>
           </select>
           <select id="mdEffort" aria-label="按思考档位筛选">
             <option value="">全部档位</option>
             <option value="off">可关闭思考</option>
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="xhigh">xhigh</option>
-            <option value="max">max</option>
+            <option value="minimal">minimal · 低</option>
+            <option value="low">low · 低</option>
+            <option value="medium">medium · 中</option>
+            <option value="high">high · 高</option>
+            <option value="xhigh">xhigh · 超高</option>
+            <option value="max">max · 极致</option>
           </select>
           <select id="mdPromo" aria-label="按价格筛选">
             <option value="">全部价格</option>
@@ -1015,7 +1018,7 @@ socks5://user:pass@host:port"></textarea></label>
         </div>
         <div class="tbl-wrap">
         <table class="acc md">
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>默认档</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th></tr></thead>
+          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>说明</th><th>积分倍率</th><th>默认档</th><th>支持档位</th><th>能力</th><th>上下文</th><th>最大输出</th><th>关联模型</th><th>其他</th></tr></thead>
           <tbody id="mdBody"></tbody>
         </table>
         </div>
