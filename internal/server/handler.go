@@ -34,10 +34,10 @@ import (
 type Config struct {
 	// BlockedDumpDir 内容拦截最终 400 时的出站 body 落盘目录（空 = 不落盘）。
 	BlockedDumpDir string
-	Pool      *pool.Pool
-	Upstream  *upstream.Client
-	APIKey    string // 空 = 不鉴权（静态值；与 Live 同时给出时 Live 优先）
-	MaxRotate int    // 单请求最多换号次数，默认 3
+	Pool           *pool.Pool
+	Upstream       *upstream.Client
+	APIKey         string // 空 = 不鉴权（静态值；与 Live 同时给出时 Live 优先）
+	MaxRotate      int    // 单请求最多换号次数，默认 3
 	// ConcurrencyWaitTimeout 全部账号并发满时的最长等待时长（默认 30s）。
 	ConcurrencyWaitTimeout time.Duration
 	// ConcurrencyWaitQueue 全部账号并发满时允许排队的请求上限（默认 100）。
@@ -249,8 +249,8 @@ const ServiceName = "workbuddy2api"
 
 // Handler 主路由。
 type Handler struct {
-	cfg     Config
-	mux     *http.ServeMux
+	cfg    Config
+	mux    *http.ServeMux
 	rescue rescueMemory
 	// wafIP WAF IP 级拦截状态机（fail-fast，wafip.go）：短窗多号 WAF 403 →
 	// 激活期轮转遇 WAF 403 直接终止（不放大请求量）。进程内状态、重启清零。
@@ -2062,8 +2062,21 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
 	case upstream.ErrUnauthorized:
-		// 401：上游直接拒绝该 token（含 APISIX HTML 401）。禁用等人工重登，
-		// 避免继续拿死 token 轮转、刷错误日志与失败计数。
+		// 401 不直接判死：官方客户端业务 API 401 后先 refreshSession 重试一次。
+		// 用 refresh 求证：成功 = 会话仍活（换新 token 后继续用，只换号不罚）；
+		// 无判词 = 不永久杀，短冷却；明确 refresh 被拒 = 真失效，禁用等人工重登。
+		if acct := h.cfg.Pool.AuthByUID(uid); acct != nil {
+			switch h.cfg.Upstream.VerifySessionByRefresh(acct) {
+			case upstream.VerifyAlive:
+				if err := acct.SaveAtomic(); err != nil {
+					log.Printf("401 verify refresh save uid=%s: %v", uid, err)
+				}
+				return
+			case upstream.VerifyInconclusive:
+				h.cfg.Pool.CooldownSoftRate(uid, h.softCooldown(), time.Time{}, "401 unauthorized (inconclusive)")
+				return
+			}
+		}
 		h.cfg.Pool.Disable(uid, "401 unauthorized (re-login required)")
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：

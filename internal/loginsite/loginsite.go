@@ -33,13 +33,13 @@ const ClientUA = "CLI/" + ClientVersion + " CodeBuddy/" + ClientVersion
 
 // WorkBuddy 桌面端版本与内置 CLI 版本（真机 UA 段）。
 //
-// 2026-10-30 拆包：cli/product.json genieVersion / package.json version
-// + resources/install-manifest.json appVersion 三处一致。
-// CLI 段恒 2.165.0（cli/package.json 的 @genie/agent-cli），与业务链路同一个值。
+// 2026-12-24 拆包 WorkBuddy 5.13.2（CN）：install-manifest appVersion=5.13.2，
+// cli/package.json @genie/agent-cli=2.185.0；全球版最新 5.12.5。CLI 段与
+// 业务链路（chat UA）同一个值。
 const (
-	ClientVersionWorkBuddyCN = "5.9.3"
-	ClientVersionWorkBuddyGL = "5.9.4"
-	ClientVersionBuiltinCLI  = "2.165.0"
+	ClientVersionWorkBuddyCN = "5.13.2"
+	ClientVersionWorkBuddyGL = "5.12.5"
+	ClientVersionBuiltinCLI  = "2.185.0"
 )
 
 // 站点标识（对外 API 取值）。

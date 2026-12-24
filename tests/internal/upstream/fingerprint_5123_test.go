@@ -8,7 +8,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
-// 5.12.3 指纹：UA / X-Client-* / X-Agent-* / X-Stainless-* 与官方一致。
+// 5.13.2 指纹：UA / X-Client-* / X-Agent-* / X-Stainless-* 与官方一致。
 func TestFingerprint5123Headers(t *testing.T) {
 	cn := &auth.Auth{UID: "u1", AccessToken: "at", Domain: "www.workbuddy.cn"}
 	gl := &auth.Auth{UID: "u2", AccessToken: "at", Domain: "www.workbuddy.ai"}
@@ -18,7 +18,7 @@ func TestFingerprint5123Headers(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://cn.example/v2/chat/completions", nil)
 	c.ChatHeaders(req, cn, "", ChatMeta{})
 	h := req.Header
-	if got := h.Get("X-Client-Version"); got != "5.12.3" {
+	if got := h.Get("X-Client-Version"); got != "5.13.2" {
 		t.Errorf("cn X-Client-Version=%q", got)
 	}
 	if got := h.Get("X-Client-Platform"); got != "windows" {
@@ -45,7 +45,7 @@ func TestFingerprint5123Headers(t *testing.T) {
 	if got := h.Get("Accept"); got != "application/json" {
 		t.Errorf("chat Accept=%q want application/json", got)
 	}
-	if ua := h.Get("User-Agent"); ua != "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0" {
+	if ua := h.Get("User-Agent"); ua != "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0" {
 		t.Errorf("cn UA=%q", ua)
 	}
 
@@ -54,12 +54,12 @@ func TestFingerprint5123Headers(t *testing.T) {
 	if got := req2.Header.Get("X-Client-Product"); got != "workbuddy-ai" {
 		t.Errorf("global X-Client-Product=%q", got)
 	}
-	if ua := req2.Header.Get("User-Agent"); ua != "workbuddy-ai/5.12.3 workbuddy-ai/5.12.3 CLI/2.181.0" {
+	if ua := req2.Header.Get("User-Agent"); ua != "workbuddy-ai/5.13.2 workbuddy-ai/5.13.2 CLI/2.185.0" {
 		t.Errorf("global UA=%q", ua)
 	}
 }
 
-// 5.12.3 出站 body 字段：cache_retention / harnessMetadata / initiator。
+// 5.13.2 出站 body 字段：cache_retention / harnessMetadata / initiator。
 func TestFingerprint5123BodyFields(t *testing.T) {
 	body := []byte(`{"model":"glm-5.2","messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}]}`)
 	out := PrepareBodyOpt(body, true)
@@ -85,7 +85,7 @@ func TestFingerprint5123BodyFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(meta), &m); err != nil {
 		t.Fatalf("harnessMetadata not JSON: %v", err)
 	}
-	if m["harnessVersion"] != "2.181.0" || m["schemaVersion"] != float64(1) {
+	if m["harnessVersion"] != "2.185.0" || m["schemaVersion"] != float64(1) {
 		t.Errorf("harnessMetadata=%v", m)
 	}
 
@@ -99,12 +99,12 @@ func TestFingerprint5123BodyFields(t *testing.T) {
 	}
 }
 
-// 桌面端上报指纹：5.12.3 / 国内 releaseDate+commit。
+// 桌面端上报指纹：5.13.2 / 国内 releaseDate+commit。
 func TestFingerprint5123DesktopValues(t *testing.T) {
-	if got := fingerprintReleaseDate(nil); got != 1796233798698 {
+	if got := fingerprintReleaseDate(nil); got != 1797426483995 {
 		t.Errorf("cn releaseDate=%d", got)
 	}
-	if got := fingerprintCommit(nil); got != "ecf7b820832c1ea9d8139651012fe64f67514636" {
+	if got := fingerprintCommit(nil); got != "396a5079cb16c7d9d49ab5d5883f41eebff8c92c" {
 		t.Errorf("cn commit=%q", got)
 	}
 	gl := &auth.Auth{Domain: "www.workbuddy.ai"}

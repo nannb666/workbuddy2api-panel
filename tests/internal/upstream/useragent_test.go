@@ -48,7 +48,7 @@ func TestUserAgentDefaultEmptyKeepsClientUA(t *testing.T) {
 			call: func(c *Client) error {
 				return c.ReportChatActivity(&auth.Auth{AccessToken: "at", UID: "u1"}, "cid", "")
 			},
-			wantUA: "WorkBuddy/5.12.3",
+			wantUA: "WorkBuddy/5.13.2",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 					t.Errorf("personal/models UA = %q want FetchAgent/2", got)
 				}
 			case strings.HasSuffix(r.URL.Path, "/v3/config"):
-				// 5.12.3：/v3/config 与 chat 同 UA（配置覆盖生效），不再固定 IDE UA。
+				// 5.13.2：/v3/config 与 chat 同 UA（配置覆盖生效），不再固定 IDE UA。
 				if got := r.Header.Get("User-Agent"); got != "FetchAgent/2" {
 					t.Errorf("v3/config UA = %q want FetchAgent/2", got)
 				}
@@ -161,10 +161,10 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 // --- A 段：UA 对齐官方 WorkBuddy 三段式 ---
 
 const (
-	defaultUAString      = "WorkBuddy/5.12.3 WorkBuddy/5.12.3 CLI/2.181.0"
+	defaultUAString      = "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
 	explicitString       = "MyCustomAgent/3.1"
-	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/2.181.0"
-	billingUAWorkBuddy   = "WorkBuddy/5.12.3"
+	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/2.185.0"
+	billingUAWorkBuddy   = "WorkBuddy/5.13.2"
 	billingUACustomVer   = "WorkBuddy/6.0.0"
 	billingUAAgentString = "BillingAgent/1"
 )
@@ -254,7 +254,7 @@ func TestUserAgentClientVersionOverride(t *testing.T) {
 // `WorkBuddy/<clientVersion>`（不带 CLI 段，对齐官方 banner/check-in 显式头组）。
 func TestBillingUA_WhenClientNameSet(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	// 默认 client_version → WorkBuddy/5.12.3
+	// 默认 client_version → WorkBuddy/5.13.2
 	c := &Client{
 		HTTP: &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 			if got := r.Header.Get("User-Agent"); got != billingUAWorkBuddy {

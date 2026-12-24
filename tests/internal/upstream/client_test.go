@@ -633,7 +633,7 @@ func TestFetchModelsOverlaysV3ConfigCapabilities(t *testing.T) {
 			],"agents":[{"name":"cli","models":["deepseek-v4.1-flash"]}]}}`), nil
 		case strings.HasSuffix(r.URL.Path, "/v3/config"):
 			sawIDE = true
-			// 5.12.3 起 /v3/config 改走官方桌面端 UA（与 chat 同源），不再用 IDE UA。
+			// 5.13.2 起 /v3/config 改走官方桌面端 UA（与 chat 同源），不再用 IDE UA。
 			if r.Header.Get("User-Agent") != defaultUAString {
 				t.Errorf("v3/config UA=%q want %s", r.Header.Get("User-Agent"), defaultUAString)
 			}

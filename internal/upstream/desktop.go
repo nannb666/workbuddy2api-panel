@@ -39,16 +39,16 @@ import (
 const (
 	desktopReportPath    = "/v2/report"
 	desktopAppearanceSet = "/v2/user-asset/appearance/set"
-	// desktopUABrand 桌面客户端 UA 品牌段（5.12.3 内嵌 CLI 2.181.0）。
+	// desktopUABrand 桌面客户端 UA 品牌段（5.13.2 内嵌 CLI 2.185.0）。
 	// 国内 WorkBuddy / 国际 workbuddy-ai，两段品牌一致。
-	desktopUABrand = "5.12.3"
+	desktopUABrand = "5.13.2"
 )
 
-// 5.12.3 官方构建指纹（releaseDate 来自 product.json 的 date，commit 来自同一文件）。
-// 国际值与 5.11.7 真机/构建包口径一致，但 5.12.3 完整国际包未取回，按构建包推断。
+// 5.13.2 官方构建指纹（releaseDate 来自 product.json 的 date，commit 来自同一文件）。
+// 国际值未取回 5.12.5 完整包，保留上一版推断值。
 const (
-	fingerprintReleaseDateCN int64 = 1796233798698 // 2026-12-02T17:49:58.698Z
-	fingerprintCommitCN            = "ecf7b820832c1ea9d8139651012fe64f67514636"
+	fingerprintReleaseDateCN int64 = 1797426483995 // 2026-12-16T13:08:03.995Z
+	fingerprintCommitCN            = "396a5079cb16c7d9d49ab5d5883f41eebff8c92c"
 	fingerprintReleaseDateGL int64 = 1796305487967 // 2026-12-03T13:44:47.967Z
 	fingerprintCommitGL            = "0c00400aa0ad242b3dee2db21d6260361b230804"
 )
@@ -67,13 +67,13 @@ func fingerprintCommit(a *auth.Auth) string {
 	return fingerprintCommitCN
 }
 
-// desktopUAFor 桌面端 UA：`<brand>/5.12.3 <brand>/5.12.3 CLI/2.181.0`。
+// desktopUAFor 桌面端 UA：`<brand>/5.13.2 <brand>/5.13.2 CLI/2.185.0`。
 func desktopUAFor(a *auth.Auth) string {
 	brand := "WorkBuddy"
 	if a != nil && a.IsGlobal() {
 		brand = "workbuddy-ai"
 	}
-	return brand + "/" + desktopUABrand + " " + brand + "/" + desktopUABrand + " CLI/2.181.0"
+	return brand + "/" + desktopUABrand + " " + brand + "/" + desktopUABrand + " CLI/2.185.0"
 }
 
 // desktopBase 桌面端 /v2/report 与 user-asset 走 chatBase（copilot.tencent.com）。
@@ -103,11 +103,11 @@ func desktopFingerprint(a *auth.Auth) map[string]any {
 		"commit":       fingerprintCommit(a),
 		"ideName":      "WorkBuddy",
 		"ideType":      "WorkBuddy",
-		"ideVersion":   "5.12.3",
+		"ideVersion":   "5.13.2",
 		"machineId":    deriveID(a, "machine"),
 		"sessionId":    deriveID(a, "session"),
 		"extName":      "workbuddy-desktop",
-		"extVersion":   "5.12.3",
+		"extVersion":   "5.13.2",
 		"os":           "win32",
 		"arch":         "x64",
 		"osVersion":    "10.0.26220",
@@ -488,7 +488,7 @@ func (c *Client) DesktopChatWithExpert(a *auth.Auth, expertID string) (conversat
 	h.Set("X-Agent-Type", "main")
 	h.Set("X-IDE-Name", "WorkBuddy")
 	h.Set("X-IDE-Type", "WorkBuddy")
-	h.Set("X-IDE-Version", "5.12.3")
+	h.Set("X-IDE-Version", "5.13.2")
 	h.Set("x-codebuddy-request", "1")
 	if expertID != "" {
 		h.Set("X-Expert-Id", expertID)

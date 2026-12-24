@@ -176,7 +176,7 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 	// DeepSeek 多轮一致性：assistant 消息带 reasoning 痕迹时回填 reasoning_content
 	// （requiresReasoningContentOnAssistantMessages，见 thinking.go）。
 	backfillReasoningContent(obj)
-	// 5.12.3 / CLI 2.181.0 的官方出站字段（对未显式传的请求补齐）。
+	// 5.13.2 / CLI 2.185.0 的官方出站字段（对未显式传的请求补齐）。
 	injectCacheRetention(obj)
 	injectHarnessMetadata(obj)
 	injectInitiator(obj)
@@ -194,7 +194,7 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 }
 
 // harnessVersion CLI 版本（与 upstream 默认 CLI 版本保持一致）。
-const harnessVersion = "2.181.0"
+const harnessVersion = "2.185.0"
 
 // injectCacheRetention 官方 CLI 2.176+ 对未显式传 cache_retention 的请求补 "long"。
 // 显式值（含 "short"/"none"）原样保留。

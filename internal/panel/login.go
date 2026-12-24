@@ -11,53 +11,46 @@ package panel
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 )
 
-const (
-	upstreamBaseCN      = "https://copilot.tencent.com"
-	upstreamBaseGlobal  = "https://www.workbuddy.ai"
-	clientUA            = "CLI/2.63.2 CodeBuddy/2.63.2"
-	originRefererCN     = "https://www.codebuddy.cn"
-	originRefererGlobal = "https://www.workbuddy.ai"
-)
+// loginSite 按 realm 返回官方登录站点（CN=workbuddy，global=workbuddy-ai）。
+// 官方 product.json authentication.attributes.platform 就是这两个值，不是 CLI。
+func loginSite(realm string) loginsite.Site { return loginsite.ForRealm(realm) }
 
 // loginEndpoints 按 realm 返回设备授权三端点（auth/state、token、account）+ Origin。
 // realm=="global" → 国际版（workbuddy.ai 同域）；cn/非法/缺省 → CN（零回归）。
 func loginEndpoints(realm string) (state, token, account, origin string) {
-	if realm == "global" {
-		base := upstreamBaseGlobal
-		return base + "/v2/plugin/auth/state?platform=CLI",
-			base + "/v2/plugin/auth/token?state=",
-			base + "/v2/plugin/login/account?state=",
-			originRefererGlobal
-	}
-	base := upstreamBaseCN
-	return base + "/v2/plugin/auth/state?platform=CLI",
-		base + "/v2/plugin/auth/token?state=",
-		base + "/v2/plugin/login/account?state=",
-		originRefererCN
+	return loginSite(realm).Endpoints()
 }
 
 // loginHTTP 设备授权专用 client：短超时、无 cookie（每请求携带 state，无会话态）。
 var loginHTTP = &http.Client{Timeout: 30 * time.Second}
 
-func commonHeaders(req *http.Request, origin string) {
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("Origin", origin)
-	req.Header.Set("Referer", origin+"/")
-	req.Header.Set("User-Agent", clientUA)
+// loginDeviceHeaders 5.13.2 新增 device-report 头：auth/state 与 sessions/report 都要。
+// 官方是设备唯一 ID（同一台机器稳定）；这里按主机名稳定派生，缺失会让 sessions/report 400。
+func loginDeviceHeaders() map[string]string {
+	host, _ := os.Hostname()
+	sum := sha256.Sum256([]byte("wb2api-login-device:" + host))
+	id := hex.EncodeToString(sum[:16])
+	return map[string]string{
+		"X-Device-Id":         id,
+		"X-Channel-Device-Id": id,
+		"X-Device-Name":       url.QueryEscape(host),
+	}
 }
 
 // validUID 校验上游返回的 uid 是否可安全用于拼文件名。
@@ -84,13 +77,16 @@ type apiEnvelope struct {
 	Data json.RawMessage `json:"data"`
 }
 
-// doJSON 发一次 JSON 请求并解信封。origin 为 Origin/Referer 基础域（随 realm 切）。
-func doJSON(method, fullURL, bearer string, body io.Reader, origin string) (json.RawMessage, int, error) {
+// doJSON 发一次 JSON 请求并解信封。headers 来自 loginsite 的真机头族（每端点不同）：
+// state/token/account 各自的 X-No-* 哨兵、X-Domain、X-Custom-Channel-Id 等不能混用。
+func doJSON(method, fullURL, bearer string, body io.Reader, headers map[string]string) (json.RawMessage, int, error) {
 	req, err := http.NewRequest(method, fullURL, body)
 	if err != nil {
 		return nil, 0, err
 	}
-	commonHeaders(req, origin)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -127,8 +123,13 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	epState, _, _, origin := loginEndpoints(realm)
-	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), origin)
+	site := loginSite(realm)
+	epState, _, _, _ := site.Endpoints()
+	hdr := site.HeadersForState("")
+	for k, v := range loginDeviceHeaders() {
+		hdr[k] = v
+	}
+	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), hdr)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
 		return
@@ -141,6 +142,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "auth state: missing state or authUrl")
 		return
 	}
+	st.AuthURL = loginsite.DecorateAuthURL(st.AuthURL, site, "")
 	p.loginMu.Lock()
 	// 顺手回收过期会话，防"开弹窗走开"的 state 滞留。
 	for s, sess := range p.logins {
@@ -168,10 +170,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown or expired state（请重新发起添加账号）")
 		return
 	}
-	_, epToken, epAcct, origin := loginEndpoints(sess.realm)
+	site := loginSite(sess.realm)
+	_, epToken, epAcct, _ := site.Endpoints()
 
 	// auth/token 是权威登录状态端点：pending 时业务 code 非 0（"login ing"）。
-	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, origin)
+	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, site.HeadersForToken())
 	if err != nil {
 		// pending / 未完成：面板前端继续轮询。
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": err.Error()})
@@ -194,7 +197,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID string `json:"enterpriseId"`
 		Nickname     string `json:"nickname"`
 	}
-	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, tok.AccessToken, nil, origin); err == nil {
+	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, "", nil, site.HeadersForAccount(tok.AccessToken)); err == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
 	}
 	if acct.UID == "" {
@@ -240,6 +243,13 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	p.cfg.Pool.Add(a)
 	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
+	// 5.13.2 新登录会话服务：登录后立即上报设备并打一次心跳（失败不阻断登录）。
+	if err := p.cfg.Upstream.ReportSessionPresence(a); err != nil {
+		log.Printf("panel: 登录会话上报 uid=%s: %v", acct.UID, err)
+	}
+	if _, err := p.cfg.Upstream.SessionHeartbeat(a); err != nil {
+		log.Printf("panel: 登录会话心跳 uid=%s: %v", acct.UID, err)
+	}
 	p.StartNewAccountTasks(acct.UID)
 	// 登录完成即自动探活：新 token 正常的话顺手解除 401/12153 的自动禁用，
 	// 不需要用户再手点一次「探活」。

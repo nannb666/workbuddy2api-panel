@@ -31,7 +31,17 @@ import (
 	"time"
 
 	auth2 "github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
 )
+
+// mapHeaders 把 loginsite 的真机请求头表转成 doJSON 需要的回调。
+func mapHeaders(h map[string]string) func(*http.Request) {
+	return func(r *http.Request) {
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+	}
+}
 
 // 上游常量：CN → copilot.tencent.com（Origin 为 codebuddy.cn）；global → www.workbuddy.ai
 // （base 与 Origin/Referer 同域）。端点 URL 由 realmConfig 按 realm 动态拼出，不再硬编码。
@@ -206,8 +216,12 @@ func validateRealmMatch(stateRealm, cliRealm string) error {
 // state 落盘（带 realm），stdout 打印 authURL。out 接 stdout；stateFile 为落盘路径
 // （可注入临时文件便于测试）。空 realm 视为缺省（调用方已归一）。
 func runURL(base, origin, realm, statePath string, client *http.Client, out io.Writer) {
-	headers := commonHeaders(origin)
-	data, _, err := doJSON(client, http.MethodPost, base+"/v2/plugin/auth/state?platform=CLI", headers, bytes.NewReader([]byte("{}")))
+	_ = base
+	_ = origin
+	site := loginsite.ForRealm(realm)
+	stateURL, _, _, _ := site.Endpoints()
+	headers := mapHeaders(site.HeadersForState(""))
+	data, _, err := doJSON(client, http.MethodPost, stateURL, headers, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		fatal("auth state failed: %v", err)
 	}
@@ -229,6 +243,8 @@ func runURL(base, origin, realm, statePath string, client *http.Client, out io.W
 // GET 一次，成功再 GET login/account（带 Bearer），stdout 打印完整 token+account JSON。
 // statePath 可注入临时文件便于测试。
 func runPoll(base, origin, realm, statePath string, client *http.Client, out io.Writer) {
+	_ = base
+	_ = origin
 	raw, err := os.ReadFile(statePath)
 	if err != nil {
 		fatal("read state: %v (先跑 login url)", err)
@@ -241,10 +257,12 @@ func runPoll(base, origin, realm, statePath string, client *http.Client, out io.
 	if err := validateRealmMatch(ls.Realm, realm); err != nil {
 		fatal("%v", err)
 	}
-	headers := commonHeaders(origin)
+	site := loginsite.ForRealm(realm)
+	_, tokenURL, acctURL, _ := site.Endpoints()
+	headers := mapHeaders(site.HeadersForToken())
 	// handlePollLogin (oauth.go:108-162)：auth/token 是权威登录状态端点，
 	// pending 时业务 code 非 0（"login ing"），完成时 code=0 + token bundle
-	tokRaw, status, errTok := doJSON(client, http.MethodGet, base+"/v2/plugin/auth/token?state="+ls.State, headers, nil)
+	tokRaw, status, errTok := doJSON(client, http.MethodGet, tokenURL+ls.State, headers, nil)
 	if errTok != nil {
 		if status == 0 || status >= 500 {
 			fatal("token endpoint error: %v", errTok)
@@ -266,11 +284,8 @@ func runPoll(base, origin, realm, statePath string, client *http.Client, out io.
 		EnterpriseID string `json:"enterpriseId"`
 		Nickname     string `json:"nickname"`
 	}
-	acctHeaders := func(r *http.Request) {
-		headers(r)
-		r.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	}
-	if acctRaw, _, errAcct := doJSON(client, http.MethodGet, base+"/v2/plugin/login/account?state="+ls.State, acctHeaders, nil); errAcct == nil {
+	acctHeaders := mapHeaders(site.HeadersForAccount(tok.AccessToken))
+	if acctRaw, _, errAcct := doJSON(client, http.MethodGet, acctURL+ls.State, acctHeaders, nil); errAcct == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
 	}
 	oraw, _ := json.Marshal(buildLoginOutput(tok, realm, acct))
