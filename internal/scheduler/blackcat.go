@@ -17,6 +17,9 @@ import (
 // 只有 CI 恰好落在 UTC 夜里才真正执行。属典型的「随环境静默失效」的测试。
 var nowForNightWindow = time.Now
 
+// blackcatAccountDelay 夜猫子账号间限速，避免连续多次对话触发上游风控。测试可置 0。
+var blackcatAccountDelay = 800 * time.Millisecond
+
 // RunBlackcatNow 对所有可用账号执行夜猫子对话补足（窗口外跳过）。
 // 由 blackcat_hours 排程（默认 [23]）触发；执行前二次校验 InNightWindow。
 func (s *Scheduler) RunBlackcatNow() {
@@ -55,6 +58,6 @@ func (s *Scheduler) RunBlackcatNow() {
 			continue
 		}
 		log.Printf("blackcat %s: 完成 %d 次夜间对话", logfmt.Label(a.UID, a.Nickname), ok)
-		time.Sleep(activityAccountDelay)
+		time.Sleep(blackcatAccountDelay)
 	}
 }

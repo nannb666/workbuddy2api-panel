@@ -45,8 +45,7 @@ func TestNextFireMergesSchedules(t *testing.T) {
 
 // TestNextWakeKeepaliveOnly 签到已过点时按保活整点唤醒。
 func TestNextWakeKeepaliveOnly(t *testing.T) {
-	s := New(Config{CheckinHours: []int{9}, KeepaliveHours: []int{22},
-		TravelDisabled: true, ActivityDisabled: true})
+	s := New(Config{CheckinHours: []int{9}, KeepaliveHours: []int{22}})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 20, 0, 0, 0, time.Local))
 	if want := time.Date(2026, 9, 11, 22, 0, 0, 0, time.Local); !at.Equal(want) {
 		t.Errorf("next=%v want %v", at, want)
@@ -60,11 +59,7 @@ func TestNextWakeKeepaliveOnly(t *testing.T) {
 func TestNextWakeSameInstantFiresAll(t *testing.T) {
 	s := New(Config{
 		CheckinHours:     []int{9, 22},
-		TravelHours:      []int{}, // 禁用旅行时点干扰（仅测签到+保活同整点）
-		ActivityHours:    []int{}, // 禁用活跃时点干扰
 		KeepaliveHours:   []int{22},
-		TravelDisabled:   true,
-		ActivityDisabled: true,
 		BlackcatDisabled: true,
 	})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 21, 30, 0, 0, time.Local))
@@ -96,8 +91,7 @@ func TestNextWakeNothingScheduled(t *testing.T) {
 
 // TestNextWakeCheckinDisabled 显式禁用签到后，排程里不再有签到时点（保活照常）。
 func TestNextWakeCheckinDisabled(t *testing.T) {
-	s := New(Config{CheckinDisabled: true, CheckinHours: []int{9, 21}, KeepaliveHours: []int{22},
-		TravelDisabled: true, ActivityDisabled: true})
+	s := New(Config{CheckinDisabled: true, CheckinHours: []int{9, 21}, KeepaliveHours: []int{22}})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 20, 0, 0, 0, time.Local))
 	if want := time.Date(2026, 9, 11, 22, 0, 0, 0, time.Local); !at.Equal(want) {
 		t.Errorf("next=%v want %v（不应再有 21 点签到）", at, want)
@@ -109,8 +103,7 @@ func TestNextWakeCheckinDisabled(t *testing.T) {
 
 // TestNextWakeKeepaliveDisabled 显式禁用保活后，排程里不再有保活时点（签到照常）。
 func TestNextWakeKeepaliveDisabled(t *testing.T) {
-	s := New(Config{KeepaliveDisabled: true, CheckinHours: []int{9, 21}, KeepaliveHours: []int{22},
-		TravelDisabled: true, ActivityDisabled: true})
+	s := New(Config{KeepaliveDisabled: true, CheckinHours: []int{9, 21}, KeepaliveHours: []int{22}})
 	at, kinds := s.nextWake(time.Date(2026, 9, 11, 20, 0, 0, 0, time.Local))
 	if want := time.Date(2026, 9, 11, 21, 0, 0, 0, time.Local); !at.Equal(want) {
 		t.Errorf("next=%v want %v（不应再有 22 点保活）", at, want)
@@ -120,12 +113,10 @@ func TestNextWakeKeepaliveDisabled(t *testing.T) {
 	}
 }
 
-// TestNextWakeBothDisabledNothingScheduled 五类任务都显式禁用 → 无可唤醒时点。
+// TestNextWakeBothDisabledNothingScheduled 所有任务都显式禁用 → 无可唤醒时点。
 func TestNextWakeBothDisabledNothingScheduled(t *testing.T) {
 	s := New(Config{
 		CheckinDisabled:   true,
-		TravelDisabled:    true,
-		ActivityDisabled:  true,
 		KeepaliveDisabled: true,
 		BlackcatDisabled:  true,
 		CheckinHours:      []int{9, 21},
@@ -158,8 +149,6 @@ func TestRunAllDisabledNoSpinNoCalls(t *testing.T) {
 		Pool:              p,
 		Upstream:          up,
 		CheckinDisabled:   true,
-		TravelDisabled:    true,
-		ActivityDisabled:  true,
 		KeepaliveDisabled: true,
 	})
 
@@ -193,7 +182,6 @@ func hasKind(kinds []taskKind, k taskKind) bool {
 type fakeUpstream struct {
 	checkinCalls   atomic.Int32
 	refreshCalls   atomic.Int32
-	travelCalls    atomic.Int32
 	resourceRemain int64
 	resourceEnd    string
 }
@@ -216,13 +204,6 @@ func (f *fakeUpstream) server() *httptest.Server {
 		case strings.HasSuffix(r.URL.Path, "/token/refresh"):
 			f.refreshCalls.Add(1)
 			w.Write([]byte(`{"code":0,"data":{"accessToken":"new","expiresIn":3600}}`))
-		case strings.HasSuffix(r.URL.Path, "/activity/growth/buddy/info"):
-			// 已领养（data.buddy 非空）：跳过领养前置，直接进旅行状态查询。
-			w.Write([]byte(`{"code":0,"data":{"buddy":{"id":1,"name":"cat"}}}`))
-		case strings.HasSuffix(r.URL.Path, "/activity/growth/buddy/travel/status"):
-			// daily_limit_reached=true：状态查询计一次调用即止，不发 depart/claim。
-			f.travelCalls.Add(1)
-			w.Write([]byte(`{"code":0,"data":{"state":"idle","daily_limit_reached":true}}`))
 		default:
 			http.Error(w, "not found", 404)
 		}
@@ -294,6 +275,44 @@ func TestRunKeepaliveRefreshesTokens(t *testing.T) {
 	}
 	if a.AccessToken != "new" {
 		t.Errorf("token not updated: %s", a.AccessToken)
+	}
+}
+
+// TestRunKeepaliveProgressReportsEachAccount 面板「全部保活」进度：每个号恰好回调一次，
+// 正常号 ok、禁用号 skip（默认不续期）。
+func TestRunKeepaliveProgressReportsEachAccount(t *testing.T) {
+	f := &fakeUpstream{}
+	srv := f.server()
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "old", RefreshToken: "rt", ExpiresAt: 1})
+	p.Add(&auth.Auth{UID: "u2", AccessToken: "old", RefreshToken: "rt", ExpiresAt: 1})
+	p.Disable("u2", "manual")
+
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+	var got []KeepaliveProgress
+	s.RunKeepaliveNowProgress(func(pr KeepaliveProgress) { got = append(got, pr) })
+	if len(got) != 2 {
+		t.Fatalf("progress callbacks=%d want 2: %+v", len(got), got)
+	}
+	for _, pr := range got {
+		switch pr.UID {
+		case "u1":
+			if pr.Status != "ok" {
+				t.Errorf("u1 status=%q want ok (%s)", pr.Status, pr.Message)
+			}
+		case "u2":
+			if pr.Status != "skip" {
+				t.Errorf("u2 status=%q want skip", pr.Status)
+			}
+		default:
+			t.Errorf("unexpected uid %q", pr.UID)
+		}
+	}
+	if f.refreshCalls.Load() != 1 {
+		t.Errorf("refresh calls=%d want 1", f.refreshCalls.Load())
 	}
 }
 
@@ -672,27 +691,5 @@ func TestPausedVsDisabledTaskParticipation(t *testing.T) {
 	// u1（正常）+ u2（暂停）签到；u3（禁用）跳过 ⇒ 2 次
 	if got := f.checkinCalls.Load(); got != 2 {
 		t.Errorf("checkin calls=%d want 2（正常 + 暂停参与；禁用跳过）", got)
-	}
-}
-
-
-// TestPausedStillTravels 暂停号照常跑旅行：旅行是纯 RPC（状态/派出/领奖 +
-// 领养前置上报），不发模型对话，与「让位防风控」不冲突——唯一被跳过的
-// 对话类任务只有夜猫子（RunNightChats 真实 ChatStream）。
-func TestPausedStillTravels(t *testing.T) {
-	f := &fakeUpstream{}
-	srv := f.server()
-	defer srv.Close()
-
-	p := pool.New("")
-	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
-	p.Add(&auth.Auth{UID: "u2", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
-	p.Pause("u2")
-	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
-	s := New(Config{Pool: p, Upstream: up})
-
-	s.RunTravelNow()
-	if got := f.travelCalls.Load(); got != 2 {
-		t.Errorf("travel status calls=%d want 2（u1 + 暂停号 u2 照常旅行）", got)
 	}
 }

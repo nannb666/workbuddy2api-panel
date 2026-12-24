@@ -759,8 +759,6 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnSortOpen" title="账号池排序：点开选择字段和方向">排序</button>
           <button class="xs" id="btnProbeAll" title="按当前表格顺序逐个探活：401 直接禁用，已恢复的自动解禁/清冷却">全部探活</button>
           <button class="xs" id="btnCheckinAll">全部签到</button>
-          <button class="xs" id="btnTravelAll">旅行巡检</button>
-          <button class="xs" id="btnActivityAll">活跃上报</button>
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
         </header>
         <div class="tbl-wrap">
@@ -785,6 +783,12 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <button class="xs ghost" id="checkinClose">收起</button></div>
           <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="checkinBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
           <div id="checkinList"></div>
+        </div>
+        <div class="pad" id="keepaliveBox" hidden>
+          <div class="tq-head"><b>全部保活</b><span class="hint" id="keepaliveNote"></span><span class="grow"></span>
+            <button class="xs ghost" id="keepaliveClose">收起</button></div>
+          <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="keepaliveBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
+          <div id="keepaliveList"></div>
         </div>
         <div class="pad" id="probeBox" hidden>
           <div class="tq-head"><b>全部探活</b><span class="hint" id="probeNote"></span><span class="grow"></span>
@@ -1174,23 +1178,6 @@ socks5://user:pass@host:port"></textarea></label>
             </div>
             <div class="hr"></div>
             <div class="grid2">
-              <div>
-                <div class="switch"><span class="lb">猫猫旅行</span>
-                  <input type="checkbox" name="travel_enabled"></div>
-                <label class="fld"><span class="lb">旅行时点（小时，逗号分隔）</span>
-                  <input name="travel_hours" placeholder="9, 21">
-                  <span class="hint">一趟派出 + 一趟领奖闭环</span></label>
-              </div>
-              <div>
-                <div class="switch"><span class="lb">活跃上报</span>
-                  <input type="checkbox" name="activity_enabled"></div>
-                <label class="fld"><span class="lb">上报时点（小时，逗号分隔）</span>
-                  <input name="activity_hours" placeholder="10">
-                  <span class="hint">点亮连登 + 解锁领养前置</span></label>
-              </div>
-            </div>
-            <div class="hr"></div>
-            <div class="grid2">
               <div class="switch"><span class="lb">后台刷新余额</span>
                 <input type="checkbox" name="balance_refresh_enabled"></div>
               <label class="fld"><span class="lb">刷新间隔（分钟）</span>
@@ -1215,7 +1202,7 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="hr"></div>
             <div class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
               <input type="checkbox" name="include_disabled_in_tasks"></div>
-            <div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
           </div>
         </div>
 

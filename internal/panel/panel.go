@@ -134,6 +134,9 @@ type Panel struct {
 	// ckOnce/ck 「全部签到」后台任务状态（checkinjob.go）。
 	ckOnce sync.Once
 	ck     *checkinState
+	// kaOnce/ka 「全部保活」后台任务状态（keepalivejob.go）。
+	kaOnce sync.Once
+	ka     *keepaliveState
 
 	// tq* 手动任务队列：每账号一条 FIFO，账号内串行、账号间受 tqConc 限制。
 	tqMu     sync.Mutex
@@ -301,9 +304,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/school/vouchers", p.withAuth(p.schoolVouchers))
 	p.mux.HandleFunc("POST /panel/api/checkin_all", p.withAuth(p.checkinAll))
 	p.mux.HandleFunc("GET /panel/api/checkin_all/status", p.withAuth(p.checkinAllStatus))
-	p.mux.HandleFunc("POST /panel/api/travel_all", p.withAuth(p.travelAll))
-	p.mux.HandleFunc("POST /panel/api/activity_all", p.withAuth(p.activityAll))
 	p.mux.HandleFunc("POST /panel/api/keepalive_all", p.withAuth(p.keepaliveAll))
+	p.mux.HandleFunc("GET /panel/api/keepalive_all/status", p.withAuth(p.keepaliveAllStatus))
 	p.mux.HandleFunc("POST /panel/api/balance_all", p.withAuth(p.balanceAll))
 	p.mux.HandleFunc("GET /panel/api/packages", p.withAuth(p.packages))
 	p.mux.HandleFunc("GET /panel/api/usage", p.withAuth(p.usage))
@@ -935,40 +937,6 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // 批量任务
 // ---------------------------------------------------------------------------
-
-// checkinAll 手动触发全量签到（异步执行，进度看日志区/账号状态变化）。
-// travelAll 手动触发全量猫猫旅行巡检（异步执行）。
-func (p *Panel) travelAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler not available")
-		return
-	}
-	go p.cfg.Scheduler.RunTravelNow()
-	log.Printf("panel: 手动全量旅行巡检已触发")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
-}
-
-// activityAll 手动触发全量活跃上报（异步执行；点亮连登 + 解锁领养前置）。
-func (p *Panel) activityAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler not available")
-		return
-	}
-	go p.cfg.Scheduler.RunActivityNow()
-	log.Printf("panel: 手动全量活跃上报已触发")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
-}
-
-// keepaliveAll 手动触发全量 token 保活（异步执行）。
-func (p *Panel) keepaliveAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler not available")
-		return
-	}
-	go p.cfg.Scheduler.RunKeepaliveNow()
-	log.Printf("panel: 手动全量保活已触发")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
-}
 
 // balanceAll 手动全量刷新余额：并发查上游、写回池内 credits（含解冻语义），
 // 完成后返回——面板紧接着拉 overview 即是最新值。账号量小（个位数），

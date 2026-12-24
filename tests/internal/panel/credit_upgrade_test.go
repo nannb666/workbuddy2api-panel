@@ -867,8 +867,6 @@ func upgWriteConfig(t *testing.T, path string, port int, base, authDir, stateFil
 		},
 		"schedule": map[string]any{
 			"checkin_enabled":         false,
-			"travel_enabled":          false,
-			"activity_enabled":        false,
 			"keepalive_enabled":       false,
 			"blackcat_enabled":        false,
 			"growth_enabled":          false,

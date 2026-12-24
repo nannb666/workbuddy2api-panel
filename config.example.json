@@ -35,13 +35,6 @@
     "growth_hours": [
       1
     ],
-    "travel_hours": [
-      9,
-      21
-    ],
-    "activity_hours": [
-      10
-    ],
     "keepalive_hours": [
       22
     ],
@@ -50,8 +43,6 @@
     ],
     "checkin_enabled": true,
     "growth_enabled": true,
-    "travel_enabled": true,
-    "activity_enabled": true,
     "keepalive_enabled": true,
     "blackcat_enabled": true,
     "balance_refresh_enabled": true,

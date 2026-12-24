@@ -644,7 +644,7 @@ function renderAccounts(list) {
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
                 : (s.paused ? '<button class="xs primary" data-a="resume" data-u="' + esc(s.uid) + '">恢复选号</button>'
-                            : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (s.enterprise ? '退出选号，但照常保活 / 刷新额度' : '退出选号，但照常签到 / 活跃上报 / 保活 / 刷新余额') + '">暂停选号</button>')) +
+                            : '<button class="xs ghost" data-a="pause" data-u="' + esc(s.uid) + '" title="' + (s.enterprise ? '退出选号，但照常保活 / 刷新额度' : '退出选号，但照常签到 / 保活 / 刷新余额') + '">暂停选号</button>')) +
         (s.disabled ? '' : '<button class="xs ghost" data-a="disable" data-u="' + esc(s.uid) + '">禁用</button>') +
         '<button class="xs ghost danger" data-a="remove" data-u="' + esc(s.uid) + '">移除</button>' +
       '</td></tr>';
@@ -1394,17 +1394,39 @@ async function pollCheckin() {
   } catch (e) { toast(e.message, 'err'); }
 }
 $('btnKeepaliveAll').onclick = async () => {
-  try { await api('keepalive_all', { method: 'POST' }); toast('全部保活已开始，结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
+  try {
+    const r = await api('keepalive_all', { method: 'POST' });
+    toast('全部保活已开始（' + (r.total || '?') + ' 个号）', 'ok');
+    showKeepaliveBox(true);
+    pollKeepalive();
+  } catch (e) { toast(e.message, 'err'); }
 };
-$('btnTravelAll').onclick = async () => {
-  try { await api('travel_all', { method: 'POST' }); toast('旅行巡检已开始（含领养链路），结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
-};
-$('btnActivityAll').onclick = async () => {
-  try { await api('activity_all', { method: 'POST' }); toast('活跃上报已开始，结果见日志', 'ok'); }
-  catch (e) { toast(e.message, 'err'); }
-};
+$('keepaliveClose').onclick = () => showKeepaliveBox(false);
+let keepaliveTimer = null;
+function showKeepaliveBox(on) { const b = $('keepaliveBox'); if (b) b.hidden = !on; }
+function renderKeepalive(st) {
+  const list = $('keepaliveList'), note = $('keepaliveNote'), bar = $('keepaliveBar');
+  const total = st.total || 0, done = st.done || 0;
+  const items = st.items || [];
+  const ok = items.filter(i => i.status === 'ok').length;
+  const err = items.filter(i => i.status === 'error').length;
+  const skip = items.filter(i => i.status === 'skip').length;
+  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
+  if (!list) return;
+  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
+    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
+    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+}
+async function pollKeepalive() {
+  clearTimeout(keepaliveTimer);
+  try {
+    const st = await api('keepalive_all/status');
+    renderKeepalive(st);
+    if (st.running) { keepaliveTimer = setTimeout(pollKeepalive, 1000); }
+    else { loadOverview(true); toast('全部保活完成：成功 ' + (st.items || []).filter(i => i.status === 'ok').length + ' 个', 'ok'); }
+  } catch (e) { toast(e.message, 'err'); }
+}
 
 /* ── 模型 ─────────────────────────────────────────────────────────── */
 /* 实测上限标注：tests/scripts/probe_max_tokens.py --panel-out 写入探测结果，
@@ -2013,8 +2035,6 @@ const CFG_MAP = {
   package_detail_limit: ['panel', 'package_detail_limit'],
   model_locks_position: ['panel', 'model_locks_position'],
   checkin_hours: ['schedule', 'checkin_hours'], checkin_enabled: ['schedule', 'checkin_enabled'], growth_hours: ['schedule', 'growth_hours'], growth_enabled: ['schedule', 'growth_enabled'],
-  travel_hours: ['schedule', 'travel_hours'], travel_enabled: ['schedule', 'travel_enabled'],
-  activity_hours: ['schedule', 'activity_hours'], activity_enabled: ['schedule', 'activity_enabled'],
   keepalive_hours: ['schedule', 'keepalive_hours'], keepalive_enabled: ['schedule', 'keepalive_enabled'],
   balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'], balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
   task_sweep_enabled: ['schedule', 'task_sweep_enabled'], task_sweep_minutes: ['schedule', 'task_sweep_minutes'],

@@ -1,11 +1,10 @@
-// Package scheduler 定时任务：签到 / 活跃上报 / 猫猫旅行 / token keepalive 四类独立排程。
+// Package scheduler 定时任务：签到 / token keepalive / 夜猫子 / 成长任务队列 独立排程。
 // 签到成功后重新查余额，余额 > 0 的冷却账号自动解冻。
 package scheduler
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -26,8 +25,6 @@ type Config struct {
 	Pool           *pool.Pool
 	Upstream       *upstream.Client
 	CheckinHours   []int // 默认 [9, 21]
-	TravelHours    []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
-	ActivityHours  []int // 默认 [10]
 	KeepaliveHours []int // 默认 [22]
 	BlackcatHours  []int // 默认 [23]：夜猫子（23:00–08:00 计数窗口）
 	GrowthHours    []int // 默认 [1]：成长任务队列（Sequential 族每日零点解锁一环，
@@ -39,12 +36,7 @@ type Config struct {
 	ExpiringSoonWindow time.Duration
 
 	// CheckinDisabled 显式关闭签到排程（对应 config 的 schedule.checkin_enabled=false）。
-	// 禁用后不再有任何签到时点。旅行不再搭签到便车（已剥离为独立排程）。
 	CheckinDisabled bool
-	// TravelDisabled 显式关闭猫猫旅行排程（schedule.travel_enabled=false）。
-	TravelDisabled bool
-	// ActivityDisabled 显式关闭活跃上报排程（schedule.activity_enabled=false）。
-	ActivityDisabled bool
 	// KeepaliveDisabled 显式关闭 token 保活排程（schedule.keepalive_enabled=false）。
 	KeepaliveDisabled bool
 	// BlackcatDisabled 显式关闭夜猫子排程（schedule.blackcat_enabled=false）。
@@ -52,7 +44,7 @@ type Config struct {
 	// GrowthDisabled 显式关闭成长任务自动排程（schedule.growth_enabled=false）。
 	GrowthDisabled bool
 
-	// IncludeDisabledInTasks 让「保号类」四任务（签到 / 活跃上报 / token 保活 / 余额刷新）
+	// IncludeDisabledInTasks 让「保号类」定时任务（签到 / token 保活 / 余额刷新）
 	// 对已禁用（disabled）的账号也执行（schedule.include_disabled_in_tasks）。
 	// 缺省 false = 保持「禁用的跳过」既有语义；打开后禁用号照常签到保号，但**仍不参与
 	// 选号**——pool.pick 侧的 disabled 过滤与本开关无关。
@@ -72,11 +64,6 @@ type Config struct {
 // Scheduler 调度器。
 type Scheduler struct {
 	cfg Config
-
-	// mu/adoptTried 领养当日失败记录：uid → 自然日（CST）。门槛未达的账号当日不再重试，
-	// 避免同日多趟对上游重试轰炸；进程重启即清零（无需持久化）。
-	mu         sync.Mutex
-	adoptTried map[string]string
 
 	// schedMu 保护排程参数（时点/开关）；Reconfigure 可在运行期热改（面板保存配置时调用）。
 	// rearmSchedule/rearmBalance/rearmSweep 是「排程已变，立即重算」通知：Run 与
@@ -105,12 +92,6 @@ func New(cfg Config) *Scheduler {
 	if len(cfg.CheckinHours) == 0 {
 		cfg.CheckinHours = []int{9, 21}
 	}
-	if len(cfg.TravelHours) == 0 {
-		cfg.TravelHours = []int{9, 21}
-	}
-	if len(cfg.ActivityHours) == 0 {
-		cfg.ActivityHours = []int{10}
-	}
 	if len(cfg.KeepaliveHours) == 0 {
 		cfg.KeepaliveHours = []int{22}
 	}
@@ -119,7 +100,6 @@ func New(cfg Config) *Scheduler {
 	}
 	return &Scheduler{
 		cfg:           cfg,
-		adoptTried:    make(map[string]string),
 		rearmSchedule: make(chan struct{}, 1),
 		rearmBalance:  make(chan struct{}, 1),
 		rearmSweep:    make(chan struct{}, 1),
@@ -186,17 +166,11 @@ func (s *Scheduler) SetIncludeDisabledInTasks(v bool) {
 	s.schedMu.Unlock()
 }
 
-func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepaliveHours, blackcatHours, growthHours []int,
-	checkinDisabled, travelDisabled, activityDisabled, keepaliveDisabled, blackcatDisabled, growthDisabled bool) {
+func (s *Scheduler) Reconfigure(checkinHours, keepaliveHours, blackcatHours, growthHours []int,
+	checkinDisabled, keepaliveDisabled, blackcatDisabled, growthDisabled bool) {
 	s.schedMu.Lock()
 	if len(checkinHours) > 0 {
 		s.cfg.CheckinHours = checkinHours
-	}
-	if len(travelHours) > 0 {
-		s.cfg.TravelHours = travelHours
-	}
-	if len(activityHours) > 0 {
-		s.cfg.ActivityHours = activityHours
 	}
 	if len(keepaliveHours) > 0 {
 		s.cfg.KeepaliveHours = keepaliveHours
@@ -208,8 +182,6 @@ func (s *Scheduler) Reconfigure(checkinHours, travelHours, activityHours, keepal
 		s.cfg.GrowthHours = growthHours
 	}
 	s.cfg.CheckinDisabled = checkinDisabled
-	s.cfg.TravelDisabled = travelDisabled
-	s.cfg.ActivityDisabled = activityDisabled
 	s.cfg.KeepaliveDisabled = keepaliveDisabled
 	s.cfg.BlackcatDisabled = blackcatDisabled
 	s.cfg.GrowthDisabled = growthDisabled
@@ -246,24 +218,20 @@ type taskKind int
 
 const (
 	taskCheckin taskKind = iota
-	taskTravel
-	taskActivity
 	taskKeepalive
 	taskBlackcat
 	taskGrowth
 )
 
 // nextWake 返回 now 之后最近的唤醒时刻，以及该时刻需要执行的全部任务。
-// 多类任务若配到同一小时（如签到与旅行都含 9），该时刻多类任务需一并执行。
+// 多类任务若配到同一小时，该时刻多类任务需一并执行。
 // 已显式禁用的任务不进候选（nextFire 对其零值返回零时间，nextWake 再跳过零时点）。
 // 排程参数在 schedMu 下快照，与 Reconfigure 的并发写隔离。
 func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	s.schedMu.Lock()
 	checkinHours, keepaliveHours, blackcatHours := s.cfg.CheckinHours, s.cfg.KeepaliveHours, s.cfg.BlackcatHours
-	travelHours, activityHours := s.cfg.TravelHours, s.cfg.ActivityHours
 	checkinOff, keepaliveOff, blackcatOff := s.cfg.CheckinDisabled, s.cfg.KeepaliveDisabled, s.cfg.BlackcatDisabled
 	growthHours, growthOff := s.cfg.GrowthHours, s.cfg.GrowthDisabled
-	travelOff, activityOff := s.cfg.TravelDisabled, s.cfg.ActivityDisabled
 	s.schedMu.Unlock()
 
 	type slot struct {
@@ -273,12 +241,6 @@ func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	var slots []slot
 	if !checkinOff {
 		slots = append(slots, slot{nextFire(now, checkinHours), taskCheckin})
-	}
-	if !travelOff {
-		slots = append(slots, slot{nextFire(now, travelHours), taskTravel})
-	}
-	if !activityOff {
-		slots = append(slots, slot{nextFire(now, activityHours), taskActivity})
 	}
 	if !keepaliveOff {
 		slots = append(slots, slot{nextFire(now, keepaliveHours), taskKeepalive})
@@ -313,8 +275,7 @@ func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 // wakeupGraceDelay 迟到唤醒补跑的派发前网络宽限：Windows Modern Standby exit 后
 // 网络栈/DNS 1-2s 才恢复（issue #152 实测 dial tcp lookup no such host 与
 // Kernel-Power 507 standby exit ≤1s 重合），宽限 5s 覆盖 90%+ 唤醒场景。
-// 只对迟到补跑生效（准点触发零延迟），零配置。测试可缩短（与
-// travelAccountDelay「测试可置 0」同口径）。
+// 只对迟到补跑生效（准点触发零延迟），零配置。测试可缩短。
 var wakeupGraceDelay = 5 * time.Second
 
 // wakeupLateThreshold 迟到判定阈值：now 晚于槽位计划时刻超过 1s 才算迟到补跑。
@@ -411,8 +372,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 			if !awaitWakeupGrace(ctx, next) {
 				return // ctx 取消：放弃本批，优雅退出
 			}
-			// 唤醒时全部并行派发：每类一个 goroutine，慢任务族（如活跃上报
-			// 多号 × 间隔 ≈ 数分钟睡眠）不再阻塞同槽其他任务族；返回前等全部
+			// 唤醒时全部并行派发：每类一个 goroutine，慢任务族不再阻塞同槽其他任务族；返回前等全部
 			// 任务收尾（下一轮 nextWake 照旧从"现在"起算，多轮重叠的风险与
 			// 串行版相同——nextWake 只挑现在之后的时点）。
 			s.runBatch(ctx, kinds)
@@ -431,10 +391,6 @@ func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 			switch k {
 			case taskCheckin:
 				s.RunCheckinNow()
-			case taskTravel:
-				s.RunTravelNow()
-			case taskActivity:
-				s.runActivity(ctx)
 			case taskKeepalive:
 				s.RunKeepaliveNow()
 			case taskBlackcat:
@@ -472,7 +428,6 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // RunCheckinNow 立即对所有账号执行签到 + 余额刷新 + 解冻。
 // 冷却中的账号也参与（签到就是为了解冻它们）；禁用账号默认跳过——
 // 若 schedule.include_disabled_in_tasks 打开则一并执行（禁用只关选号，不停保号）。
-// 旅行已从签到剥离为独立排程（travel_hours），不再搭签到便车。
 // 末尾追加连登管家（streak.go）：可兑换档位自动兑换 + 抽奖次数自动抽完——
 // 连登兑换按天数解锁，挂在每日签到后即「到天数那天自动完成兑换→抽奖闭环」。
 // CheckinProgress 单号签到进度（面板「全部签到」进度条使用）。
@@ -577,79 +532,12 @@ func (s *Scheduler) runCheckin(report func(CheckinProgress)) {
 	s.RunStreakBonusNow()
 }
 
-// RunActivityNow 立即对池内所有可用账号执行一次对话活跃上报。
-// 禁用账号默认跳过（schedule.include_disabled_in_tasks 打开时一并上报）；
-// 无 AccessToken 的跳过；账号间限速 activityAccountDelay。
-// CN 与 global 账号**都上报**（PR #45 实测国际版 /v2/report 在 workbuddy.ai 上
-// code=0 OK，点亮连登）；一条上报同时点亮 growth 连登 + 解锁 first_buddy 任务。
-// 上报成功后续跑 streak 自检（checkActivityStreak）：回读连登天数，发现
-// 「上报 200 但 streak 没涨」的静默丢弃（只读 oracle，不做重试）。
-// RunActivityNow 是无 ctx 的外部入口（面板/测试一次性触发）；排程主循环走
-// runActivity（ctx 取消时立即放弃剩余账号，不等限速睡满）。
-func (s *Scheduler) RunActivityNow() {
-	s.runActivity(context.Background())
-}
-
-// runActivity 活跃上报遍历，随 ctx 取消立即退出。
-func (s *Scheduler) runActivity(ctx context.Context) {
-	first := true
-	includeDisabled := s.includeDisabledInTasks()
-	for _, st := range s.cfg.Pool.List() {
-		if st.Disabled && !includeDisabled {
-			continue
-		}
-		a := s.cfg.Pool.AuthByUID(st.UID)
-		if a == nil || a.AccessTokenValue() == "" {
-			continue
-		}
-		// 企业版跳过活跃上报：/v2/report 本身返回 200（不报错），但它唯一的作用是
-		// 点亮 growth 连登天数 / 解锁 first_buddy 领养——这两者对企业号都是 403
-		// （「growth system is only available for personal users」），即**零收益**。
-		// 该类"静默无效"最易被忽略（日志无异常），故显式跳过，不给上游多发一次请求。
-		// 企业切换会话（token_source=enterprise_switch）同跳：report 返回 200 却被
-		// 上游静默丢弃（连登不涨），同样是零收益（见 auth.IsEnterpriseSession）。
-		if a.IsEnterpriseSession() {
-			continue
-		}
-		// global 账号同样上报（PR #45 实测国际版 /v2/report 在 workbuddy.ai 上 code=0 OK，
-		// 点亮连登）；realmBase 路由/头由 upstream.billingJSON/BillingHeaders 按 realm 切，
-		// 无需改动 upstream。此处曾按「D4 门控：global 无活跃体系」跳过 global，实测该
-		// 判断不成立——国际版 /v2/report 可用，跳过即国际版账号永远点不亮连登（上游
-		// a190252 同口径修复）。checkin/travel 的 global 门控不受影响，仍跳过。
-		if !first {
-			if !sleepCtx(ctx, activityAccountDelay) {
-				return // 优雅停机：不等限速睡满，剩余账号下轮再报
-			}
-		}
-		first = false
-		cid := fmt.Sprintf("wb2api-%d", time.Now().UnixMilli())
-		if err := s.cfg.Upstream.ReportChatActivity(a, cid, ""); err != nil {
-			log.Printf("activity %s: %v", logfmt.Label(a.UID, a.Nickname), err)
-			continue
-		}
-		s.checkActivityStreak(a) // 上报成功 → 回读 streak 自检
-	}
-}
-
-// checkActivityStreak 上报成功后回读连登天数（只读 oracle，发现静默失败）。
-// 背景：REPORT-active-map.md §2 实测「上报 200 但静默丢弃」（缺 userId 时 progress 不动），
-// 上报 200 ≠ streak 计分——需要回读验证闭环。
-// 异常检测口径：days==0 → warn（report OK but streak.days=0 (silent drop?)）；
-// GET 失败 → warn 但不影响主流程（上报本身已成功，按天幂等，不做重试）。
-// 日志每号一行、一眼可 grep：`activity %s: streak days=%d`（成功也打，方便对账）。
-// 返回 true 表示「上报 OK 但 streak 可疑」（days==0 或回读失败），供测试断言。
-func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
-	days, err := s.cfg.Upstream.GrowthStreak(a)
-	if err != nil {
-		log.Printf("activity %s: streak check failed (report OK): %v", logfmt.Label(a.UID, a.Nickname), err)
-		return true
-	}
-	if days == 0 {
-		log.Printf("activity %s: report OK but streak.days=0 (silent drop?)", logfmt.Label(a.UID, a.Nickname))
-		return true
-	}
-	log.Printf("activity %s: streak days=%d", logfmt.Label(a.UID, a.Nickname), days)
-	return false
+// KeepaliveProgress 单号 token 保活进度（面板「全部保活」进度条使用）。
+type KeepaliveProgress struct {
+	UID      string
+	Nickname string
+	Status   string // ok | skip | error
+	Message  string
 }
 
 // RunKeepaliveNow 立即对所有账号刷新 token；session 死亡的自动禁用。
@@ -659,14 +547,32 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 // 12153 禁用走 Pool.NoteSessionDead 的**连续计数**语义：一次刷新失败不再立即杀号，
 // 连续 sessionDeadThreshold 次（3 次）才禁用（P0-1：13 个 disabled 号全是历史误判）。
 // 刷新成功 → ClearSessionDead 清计数（错误判定的账号有复活路径）。
-func (s *Scheduler) RunKeepaliveNow() {
+func (s *Scheduler) RunKeepaliveNow() { s.runKeepalive(nil) }
+
+// RunKeepaliveNowProgress 带逐号进度回调的全量保活（面板「全部保活」进度条）。
+// 每个账号恰好回调一次（含跳过）。
+func (s *Scheduler) RunKeepaliveNowProgress(report func(KeepaliveProgress)) {
+	s.runKeepalive(report)
+}
+
+func (s *Scheduler) runKeepalive(report func(KeepaliveProgress)) {
 	includeDisabled := s.includeDisabledInTasks()
+	emit := func(p KeepaliveProgress) {
+		if report != nil {
+			report(p)
+		}
+	}
 	for _, st := range s.cfg.Pool.List() {
+		item := KeepaliveProgress{UID: st.UID, Nickname: st.Nickname}
 		if st.Disabled && !includeDisabled {
+			item.Status, item.Message = "skip", "已禁用，跳过"
+			emit(item)
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
 		if a == nil || a.RefreshTokenValue() == "" {
+			item.Status, item.Message = "skip", "凭据不完整，跳过"
+			emit(item)
 			continue
 		}
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
@@ -677,12 +583,18 @@ func (s *Scheduler) RunKeepaliveNow() {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
 				}
 			}
+			item.Status, item.Message = "error", "刷新失败："+err.Error()
+			emit(item)
 			continue
 		}
 		s.cfg.Pool.ClearSessionDead(st.UID) // 刷新成功清误判计数，失败不该累计
+		msg := "token 已刷新"
 		if err := a.SaveAtomic(); err != nil {
 			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
+			msg = "token 已刷新（落盘失败：" + err.Error() + "）"
 		}
+		item.Status, item.Message = "ok", msg
+		emit(item)
 	}
 }
 

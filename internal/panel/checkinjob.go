@@ -69,7 +69,7 @@ func (p *Panel) checkinAll(w http.ResponseWriter, r *http.Request) {
 		cs.running = false
 		cs.mu.Unlock()
 	}()
-	logf("panel: 手动全量签到已触发（含猫猫旅行，共 %d 个号）", total)
+	logf("panel: 手动全量签到已触发（含连登兑换，共 %d 个号）", total)
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "started": true, "total": total})
 }
 
