@@ -1147,9 +1147,9 @@ socks5://user:pass@host:port"></textarea></label>
                 <input name="listen" placeholder=":7863">
                 <span class="hint">立即生效（进程内重建监听，旧连接自然结束）</span></label>
               <label class="fld"><span class="lb">API 密钥</span>
-                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空 = 不鉴权">
+                <div class="inline"><input name="api_key" id="cfgKey" type="password" placeholder="留空 = 保持不变">
                 <button type="button" class="xs" id="btnEye">显示</button></div>
-                <span class="hint">立即生效（含面板自身）</span></label>
+                <span class="hint">立即生效（含面板自身）；留空保存不会清空当前密钥（要关闭鉴权请手动改 config.json，不建议）</span></label>
             </div>
             <div class="grid2">
               <label class="fld"><span class="lb">单账号明细默认展示条数</span>

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -53,6 +54,15 @@ func stateSibling(stateFile, name string) string {
 	return filepath.Join(dir, name)
 }
 
+// listenOnlyLoopback 报告 listen 地址是否只绑定本机回环（空 host / 0.0.0.0 / :: 都不是）。
+func listenOnlyLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
 func main() {
 	cfgPath := flag.String("config", "config.json", "配置文件路径（默认当前目录 config.json；不存在时自动生成推荐配置）")
 	flag.Parse()
@@ -80,6 +90,12 @@ func main() {
 
 	// 每账号设备身份：登录 /auth/state 生成候选中选，登录成功绑定 uid；
 	// sessions/report 共用同一个值（data/device-ids/<uid>.json）。
+	if cfg.APIKey == "" {
+		log.Printf("WARN: api_key 为空：网关与面板所有接口都不鉴权（listen=%s）", cfg.Listen)
+		if !listenOnlyLoopback(cfg.Listen) {
+			log.Printf("WARN: 当前 listen=%s 不是本机回环地址：任何能访问该端口的人都能使用账号/改配置/看日志；请设置 api_key 或改为 127.0.0.1:<port>", cfg.Listen)
+		}
+	}
 	deviceIDs := deviceid.NewStore(stateSibling(cfg.StateFile, "device-ids"))
 	presenceDir := stateSibling(cfg.StateFile, "session-presence")
 
