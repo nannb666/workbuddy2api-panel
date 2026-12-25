@@ -22,6 +22,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/balance"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
@@ -76,6 +77,13 @@ func main() {
 			log.Fatalf("load config: %v", err)
 		}
 	}
+
+	// 网关自己的设备身份：与官方 5.13.2 同口径，登录 /auth/state 与 sessions/report 共用。
+	dev, err := deviceid.LoadOrCreate(stateSibling(cfg.StateFile, "device-id"))
+	if err != nil {
+		log.Fatalf("device id: %v", err)
+	}
+	log.Printf("device identity: %s (%s)", dev.DeviceID, dev.DeviceName)
 
 	auths, err := auth.LoadDir(cfg.AuthDir)
 	if err != nil {
@@ -161,6 +169,8 @@ func main() {
 	}
 
 	up := upstream.New()
+	up.PresenceDeviceID = dev.DeviceID
+	up.PresenceDeviceName = dev.DeviceName
 
 	// 积分保底的「收费」兜底判据：接上游模型目录的积分倍率表。本地实测台账无观测
 	// 时用它判收费——否则「没学过」恒等于「放行」，高价新模型会把触底号一笔打穿
@@ -361,6 +371,8 @@ func main() {
 		ProxyPool:        proxies,
 		AutoTasksEnabled: func() bool { return live.Load().GrowthEnabled },
 		AuthDir:          cfg.AuthDir,
+		DeviceID:         dev.DeviceID,
+		DeviceName:       dev.DeviceName,
 		APIKey:           cfg.APIKey,
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,
@@ -438,7 +450,7 @@ func main() {
 	go sch.Run(ctx)
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
-	sch.StartSessionPresence(ctx)
+	sch.StartSessionPresence(ctx, stateSibling(cfg.StateFile, "session-presence"))
 
 	// 启动即预热模型积分倍率表：倍率只在 FetchModels/FetchGlobalModelInfos 成功时
 	// 填充（两者均懒触发），重启后到首次 /v1/models 或面板模型页被访问之前，

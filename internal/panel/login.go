@@ -41,15 +41,25 @@ func loginEndpoints(realm string) (state, token, account, origin string) {
 var loginHTTP = &http.Client{Timeout: 30 * time.Second}
 
 // loginDeviceHeaders 5.13.2 新增 device-report 头：auth/state 与 sessions/report 都要。
-// 官方是设备唯一 ID（同一台机器稳定）；这里按主机名稳定派生，缺失会让 sessions/report 400。
-func loginDeviceHeaders() map[string]string {
-	host, _ := os.Hostname()
-	sum := sha256.Sum256([]byte("wb2api-login-device:" + host))
-	id := hex.EncodeToString(sum[:16])
+// 官方是整机唯一的 getStableDeviceId()；这里用 data/device-id 的全局 DeviceID，
+// 与 sessions/report 共用同一个值。
+func (p *Panel) loginDeviceHeaders() map[string]string {
+	id := p.cfg.DeviceID
+	name := p.cfg.DeviceName
+	if id == "" {
+		// 兜底：极端未注入身份时仍给一个稳定值（老测试路径）。
+		host, _ := os.Hostname()
+		sum := sha256.Sum256([]byte("wb2api-login-device:" + host))
+		id = hex.EncodeToString(sum[:16])
+		name = host
+	}
+	if name == "" {
+		name = "workbuddy2api"
+	}
 	return map[string]string{
 		"X-Device-Id":         id,
 		"X-Channel-Device-Id": id,
-		"X-Device-Name":       url.QueryEscape(host),
+		"X-Device-Name":       url.QueryEscape(name),
 	}
 }
 
@@ -126,7 +136,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	site := loginSite(realm)
 	epState, _, _, _ := site.Endpoints()
 	hdr := site.HeadersForState("")
-	for k, v := range loginDeviceHeaders() {
+	for k, v := range p.loginDeviceHeaders() {
 		hdr[k] = v
 	}
 	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), hdr)

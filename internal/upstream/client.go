@@ -34,24 +34,24 @@ import (
 type ErrKind int
 
 const (
-	ErrNone           ErrKind = iota // 成功
-	ErrHardCredit                    // 余额不足（402/14018/关键词）→ 本地置 0，跳过收费模型
-	ErrSoftRate                      // 429 软限流 → 短冷却
-	ErrSessionDead                   // 401 + 12153 offline session 失效 → 禁用
-	ErrUnauthorized                  // 401（无 12153 业务码，含 APISIX HTML 401）→ 禁用，需人工重登
-	ErrNotFound                      // 404 上游偶发 → 短冷却，不累计错误计数（防雪崩）
-	ErrServer                        // 5xx 上游故障
-	ErrContentBlocked                // 内容策略拦截（400 + 审核文案）→ 不罚账号，走降级重试
-	ErrBadParams                     // 请求体解析失败（400 + Unmarshal chat params failed / 11101）→ 请求级错误：不罚号、不轮转，末端 400 透传原文
-	ErrAccountFault                  // 账号级授权/配额/风控限制（11140 request illegal / unusual activity / 14017 trial not activated）→ 限制记账，不无限重试
-	ErrChannelRefused                // 11128 request illegal 通道校验失败（上游认为请求不是官方客户端发的）→ 不罚账号
-	ErrModelBlocked                  // 11102「该后端无此模型」→ (账号,模型) 负缓存避让，切模型/切账号
-	ErrWafBlock                      // 403 + 非业务信封体（APISIX WAF 拦截页/空体）→ 账号软冷却 + 抖动退避
-	ErrPromptTooLong                 // 11115「prompt is too long」→ 请求级错误（上下文超限是请求的问题非账号的问题）：不罚号、不轮转，末端透传原文
-	ErrImageInvalid                  // 图片请求格式/数据无效 → 请求级错误：不罚号、不轮转，末端透传原文
-	ErrUpstreamBusy                  // 6021「queue.full.title」渠道级容量满载（非账号问题）→ 不罚号、不轮转，末端 503 + upstream_busy
-	ErrClient                        // 其他 4xx / 业务错误
-	ErrModelParamInvalid             // 11133 参数被模型供应商拒绝 → 请求级错误：不罚号、不轮转
+	ErrNone              ErrKind = iota // 成功
+	ErrHardCredit                       // 余额不足（402/14018/关键词）→ 本地置 0，跳过收费模型
+	ErrSoftRate                         // 429 软限流 → 短冷却
+	ErrSessionDead                      // 401 + 12153 offline session 失效 → 禁用
+	ErrUnauthorized                     // 401（无 12153 业务码，含 APISIX HTML 401）→ 禁用，需人工重登
+	ErrNotFound                         // 404 上游偶发 → 短冷却，不累计错误计数（防雪崩）
+	ErrServer                           // 5xx 上游故障
+	ErrContentBlocked                   // 内容策略拦截（400 + 审核文案）→ 不罚账号，走降级重试
+	ErrBadParams                        // 请求体解析失败（400 + Unmarshal chat params failed / 11101）→ 请求级错误：不罚号、不轮转，末端 400 透传原文
+	ErrAccountFault                     // 账号级授权/配额/风控限制（11140 request illegal / unusual activity / 14017 trial not activated）→ 限制记账，不无限重试
+	ErrChannelRefused                   // 11128 request illegal 通道校验失败（上游认为请求不是官方客户端发的）→ 不罚账号
+	ErrModelBlocked                     // 11102「该后端无此模型」→ (账号,模型) 负缓存避让，切模型/切账号
+	ErrWafBlock                         // 403 + 非业务信封体（APISIX WAF 拦截页/空体）→ 账号软冷却 + 抖动退避
+	ErrPromptTooLong                    // 11115「prompt is too long」→ 请求级错误（上下文超限是请求的问题非账号的问题）：不罚号、不轮转，末端透传原文
+	ErrImageInvalid                     // 图片请求格式/数据无效 → 请求级错误：不罚号、不轮转，末端透传原文
+	ErrUpstreamBusy                     // 6021「queue.full.title」渠道级容量满载（非账号问题）→ 不罚号、不轮转，末端 503 + upstream_busy
+	ErrClient                           // 其他 4xx / 业务错误
+	ErrModelParamInvalid                // 11133 参数被模型供应商拒绝 → 请求级错误：不罚号、不轮转
 )
 
 func (k ErrKind) String() string {
@@ -859,6 +859,11 @@ type Client struct {
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
 
+	// PresenceDeviceID / PresenceDeviceName 5.13.2 session presence 的全局设备身份，
+	// 来自 data/device-id，全池账号共用（对齐官方 getStableDeviceId）。
+	PresenceDeviceID   string
+	PresenceDeviceName string
+
 	ChatBaseCN    string
 	BillingBaseCN string
 	// WebBaseCN 官网（workbuddy.cn）域：部分「任务领奖」类接口只在此域提供
@@ -1543,20 +1548,20 @@ type dynModelEntry struct {
 	OnlyReasoning   bool     `json:"onlyReasoning"`
 
 	// 5.12.3 桌面端 /v3/config 新增字段。
-	DisabledMultimodal bool            `json:"disabledMultimodal"`
-	SupportsExtra      bool            `json:"supportsExtra"`
-	ToolMode           string          `json:"toolMode"`
-	IconURL            string          `json:"iconUrl"`
-	IconID             string          `json:"iconId"`
-	Aliases            []string        `json:"aliases"`
+	DisabledMultimodal bool              `json:"disabledMultimodal"`
+	SupportsExtra      bool              `json:"supportsExtra"`
+	ToolMode           string            `json:"toolMode"`
+	IconURL            string            `json:"iconUrl"`
+	IconID             string            `json:"iconId"`
+	Aliases            []string          `json:"aliases"`
 	RelatedModels      map[string]string `json:"relatedModels"`
-	Temperature        *float64        `json:"temperature"`
-	TopP               *float64        `json:"top_p"`
-	TopK               *float64        `json:"top_k"`
-	RepetitionPenalty  *float64        `json:"repetition_penalty"`
-	VideoGeneration    json.RawMessage `json:"videoGeneration"`
-	ModelType          string          `json:"modelType"`
-	Tier               string          `json:"tier"`
+	Temperature        *float64          `json:"temperature"`
+	TopP               *float64          `json:"top_p"`
+	TopK               *float64          `json:"top_k"`
+	RepetitionPenalty  *float64          `json:"repetition_penalty"`
+	VideoGeneration    json.RawMessage   `json:"videoGeneration"`
+	ModelType          string            `json:"modelType"`
+	Tier               string            `json:"tier"`
 	ContextWindow      *struct {
 		SupportedLengths []int64 `json:"supportedLengths"`
 		DefaultLength    int64   `json:"defaultLength"`
@@ -1854,6 +1859,7 @@ func (c *Client) fetchEnterpriseModels(a *auth.Auth) ([]ModelInfo, error) {
 //   - 有 data.agents[cli].models 时以它为准（官方模型选择器/侧边栏展示的就是
 //     这份列表，顺序也按它），不再把 62 条全量 models 塞给客户端；
 //   - 无 cli 列表（异常/旧上游）才退回 data.models 全量（仍过滤 nonChatModel）。
+//
 // 该端点对 UA 敏感：必须带 WorkBuddy/CodeBuddy 版本，否则 400 code=12403。
 func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 	res, err := c.fetchV3Config(a, "")
@@ -1887,10 +1893,10 @@ func (c *Client) fetchV3Models(a *auth.Auth) ([]ModelInfo, error) {
 // v3ModelPromotion /v3/config data.modelPromotions 单条优惠定义（5.12.3 桌面端实测
 // 6 条，完整字段与官方客户端 buildModelPromotionDisplay 对齐）。
 type v3ModelPromotion struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Enabled  bool   `json:"enabled"`
-	Priority int    `json:"priority"`
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	Enabled  bool     `json:"enabled"`
+	Priority int      `json:"priority"`
 	ModelIDs []string `json:"modelIds"`
 	TrackKey string   `json:"trackKey"`
 	Badge    *struct {

@@ -579,6 +579,15 @@ func (s *Scheduler) runKeepalive(report func(KeepaliveProgress)) {
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
+			if errors.As(err, &ue) && ue.Kind == upstream.ErrUnauthorized {
+				if s.verify401(a) == upstream.VerifyAlive {
+					item.Status, item.Message = "ok", "401 后 refresh 求证成功，token 已刷新"
+				} else {
+					item.Status, item.Message = "error", "刷新失败："+err.Error()
+				}
+				emit(item)
+				continue
+			}
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
 				if s.cfg.Pool.NoteSessionDead(st.UID) {
 					log.Printf("keepalive %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(st.UID, st.Nickname), pool.SessionDeadThreshold())
@@ -612,6 +621,24 @@ func poolExpiryBuckets(in []upstream.ExpiryBucket) []pool.ExpiryBucket {
 	return out
 }
 
+// verify401 是所有调度器 401 的统一口径（与 server/handler 的 ErrUnauthorized 相同）：
+// VerifySessionByRefresh：alive → 保存新 token 并返回（调用方可重试）、inconclusive
+// → 短冷却、dead → 禁用。返回 verdict 供调用方决定是否重试。
+func (s *Scheduler) verify401(a *auth.Auth) upstream.VerifyVerdict {
+	v := s.cfg.Upstream.VerifySessionByRefresh(a)
+	switch v {
+	case upstream.VerifyAlive:
+		if err := a.SaveAtomic(); err != nil {
+			log.Printf("401 verify refresh save uid=%s: %v", a.UID, err)
+		}
+	case upstream.VerifyInconclusive:
+		s.cfg.Pool.CooldownSoftRate(a.UID, 600*time.Second, time.Time{}, "401 unauthorized (inconclusive)")
+	default:
+		s.cfg.Pool.Disable(a.UID, "401 unauthorized (re-login required)")
+	}
+	return v
+}
+
 // RunBalanceRefreshNow 并发查询余额并更新池内 credits。
 // 账号范围：默认跳过禁用账号；schedule.include_disabled_in_tasks 打开时一并刷新
 // （轮换用法下据此判断下一个该启用谁）。注意 ReenableIfCredits 对 disabled 是
@@ -637,12 +664,16 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 			remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
 			if err != nil {
 				log.Printf("balance %s: %v", logfmt.Label(uid, a.Nickname), err)
-				// 401：token 被上游拒绝，禁用等人工重登（不再每 5 分钟刷一遍日志）。
 				var ue *upstream.Error
 				if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
-					s.cfg.Pool.Disable(uid, "401 unauthorized (billing)")
+					// 401 不直接判死：先 refresh 求证；alive 时重试一次余额查询。
+					if s.verify401(a) == upstream.VerifyAlive {
+						remain, total, expiring, earliestAt, earliestRemaining, buckets, err = s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+					}
 				}
-				return
+				if err != nil {
+					return
+				}
 			}
 			s.cfg.Pool.ReenableIfCredits(uid, remain, total)
 			s.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
@@ -669,7 +700,7 @@ type BalanceProgress struct {
 
 // RunBalanceRefreshNowProgress 带逐号进度回调的全量余额刷新（串行，面板排队用）。
 // 与 RunBalanceRefreshNow 的差异：逐个账号执行并回调，保证面板看到稳定的排队进度；
-// 401 同样禁用账号、成功同样写回积分快照并触发“有余额即解冻”的既有语义。
+// 401 同样先 VerifySessionByRefresh 求证；成功同样写回积分快照并触发“有余额即解冻”的既有语义。
 func (s *Scheduler) RunBalanceRefreshNowProgress(report func(BalanceProgress)) {
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
@@ -696,13 +727,23 @@ func (s *Scheduler) RunBalanceRefreshNowProgress(report func(BalanceProgress)) {
 			log.Printf("balance %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
-				s.cfg.Pool.Disable(st.UID, "401 unauthorized (billing)")
-				item.Status, item.Message = "error", "401 未授权，已禁用"
-			} else {
-				item.Status, item.Message = "error", "余额刷新失败："+err.Error()
+				v := s.verify401(a)
+				if v == upstream.VerifyAlive {
+					remain, total, expiring, earliestAt, earliestRemaining, buckets, err = s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+					if err != nil {
+						log.Printf("balance %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+					}
+				} else {
+					item.Status, item.Message = "error", "401 未授权（refresh 求证："+v.String()+"）"
+					emit(item)
+					continue
+				}
 			}
-			emit(item)
-			continue
+			if err != nil {
+				item.Status, item.Message = "error", "余额刷新失败："+err.Error()
+				emit(item)
+				continue
+			}
 		}
 		s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
 		s.cfg.Pool.SetCreditsSnapshot(st.UID, pool.CreditsSnapshot{

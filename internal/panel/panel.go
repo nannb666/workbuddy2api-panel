@@ -38,13 +38,15 @@ import (
 
 // Config 面板依赖（main 装配注入）。
 type Config struct {
-	Pool      *pool.Pool
-	Upstream  *upstream.Client
-	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
-	AuthDir   string               // OAuth 登录完成后凭证落盘目录
-	APIKey    string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode string               // "upstash" / "noop"，仅观测透出
-	Version   string               // 面板版本号（展示用）
+	Pool       *pool.Pool
+	Upstream   *upstream.Client
+	Scheduler  *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	AuthDir    string               // OAuth 登录完成后凭证落盘目录
+	DeviceID   string               // 全局设备身份（data/device-id），登录 /auth/state 与 sessions/report 共用
+	DeviceName string               // 设备名（X-Device-Name）
+	APIKey     string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode  string               // "upstash" / "noop"，仅观测透出
+	Version    string               // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -891,13 +893,17 @@ func (p *Panel) accountBalance(w http.ResponseWriter, r *http.Request) {
 	}
 	remain, total, expiring, earliestAt, earliestRemaining, buckets, err := p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
-		// 401：token 被上游拒绝 → 直接禁用，等人工重登（探活可恢复自动禁用）。
 		var ue *upstream.Error
 		if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
-			p.cfg.Pool.Disable(uid, "401 unauthorized (billing)")
+			// 401 不直接判死：统一走 refresh 求证。
+			if p.verify401(a) == upstream.VerifyAlive {
+				remain, total, expiring, earliestAt, earliestRemaining, buckets, err = p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
+			}
 		}
-		writeErr(w, http.StatusBadGateway, "user resource: "+err.Error())
-		return
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "user resource: "+err.Error())
+			return
+		}
 	}
 	p.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
 		Remain:            remain,

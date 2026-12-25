@@ -11,6 +11,7 @@ package upstream
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -34,10 +35,17 @@ func (c *Client) sessionPresenceRequest(a *auth.Auth, path string, withDevice bo
 		req.Header.Set("X-Domain", d)
 	}
 	if withDevice {
-		// 官方 device-report 头（5.13.2 新增）：设备 ID 按账号稳定派生即可。
-		id := deriveAccountStableID(a.UID, "device-report")
+		// 官方 device-report 头（5.13.2）：全机同一个 getStableDeviceId()，
+		// 与 /auth/state 登录时用的 data/device-id 必须一致。
+		id := c.PresenceDeviceID
+		if id == "" {
+			id = deriveAccountStableID(a.UID, "device-report")
+		}
 		req.Header.Set("X-Device-Id", id)
 		req.Header.Set("X-Channel-Device-Id", id)
+		if c.PresenceDeviceName != "" {
+			req.Header.Set("X-Device-Name", url.QueryEscape(c.PresenceDeviceName))
+		}
 	}
 	return req, nil
 }
@@ -73,7 +81,7 @@ func (c *Client) SessionHeartbeat(a *auth.Auth) (int, error) {
 	}
 	_ = json.Unmarshal(data, &out)
 	if out.NextHeartbeatSeconds <= 0 {
-		out.NextHeartbeatSeconds = 3600
+		return 0, nil
 	}
 	return out.NextHeartbeatSeconds, nil
 }

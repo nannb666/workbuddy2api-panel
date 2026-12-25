@@ -72,14 +72,26 @@ func (p *Panel) probeOne(uid string) ProbeResult {
 		p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
 	if err != nil {
 		if errStatus(err) == http.StatusUnauthorized {
-			p.cfg.Pool.Disable(uid, "401 unauthorized (probe)")
-			res.Status, res.Message, res.Disabled = "401", "401 unauthorized，已禁用（需重登）", true
-			return res
+			v := p.verify401(a)
+			if v == upstream.VerifyAlive {
+				remain, total, expiring, earliestAt, earliestRemaining, buckets, err =
+					p.cfg.Upstream.UserResourceSnapshot(a, p.expiringSoonWindow())
+				if err == nil {
+					goto gotSnapshot
+				}
+			} else if v == upstream.VerifyDead {
+				res.Status, res.Message, res.Disabled = "401", "401 unauthorized，refresh 被拒，已禁用（需重登）", true
+				return res
+			} else {
+				res.Status, res.Message = "error", "401 unauthorized（refresh 无判词，已短冷却）"
+				return res
+			}
 		}
 		res.Status = "error"
 		res.Message = "探活失败：" + err.Error()
 		return res
 	}
+gotSnapshot:
 	p.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
 		Remain:            remain,
 		Total:             total,

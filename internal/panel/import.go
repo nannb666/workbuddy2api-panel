@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // cockpitAccount 映射 cockpit tools 导出格式的单个账号。
@@ -395,7 +396,11 @@ func (p *Panel) importOne(e importEntry) error {
 	if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
 		p.cfg.Pool.ReenableIfCredits(a.UID, rm, tt)
 	} else if errStatus(err) == http.StatusUnauthorized {
-		p.cfg.Pool.Disable(a.UID, "401 unauthorized (login/import)")
+		if p.verify401(a) == upstream.VerifyAlive {
+			if rm, tt, e2 := p.cfg.Upstream.UserResource(a); e2 == nil {
+				p.cfg.Pool.ReenableIfCredits(a.UID, rm, tt)
+			}
+		}
 	}
 	return nil
 }
