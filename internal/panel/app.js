@@ -6,6 +6,7 @@ const LS_EXP_FOLD = 'wb2api.expfold.v1';
 let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
 let view = 'accounts';
 let overviewData = null, cfgLoaded = null;
+let cfgSnapshot = null;   // loadConfig 回填后的 collectConfig 快照，用来判断保存时是否真有改动
 /* 代理池视图状态：代理快照、编辑中的代理、正在内联改名的账号。 */
 let proxyData = null, proxyLoading = false, proxyEditID = '', editingNameUID = '', editingConcUID = '', editingPriUID = '';
 let logPin = true, loginState = null, loginTimer = null;
@@ -1427,6 +1428,40 @@ async function pollKeepalive() {
     else { loadOverview(true); toast('全部保活完成：成功 ' + (st.items || []).filter(i => i.status === 'ok').length + ' 个', 'ok'); }
   } catch (e) { toast(e.message, 'err'); }
 }
+$('btnBalanceAll').onclick = async () => {
+  try {
+    const r = await api('balance_all', { method: 'POST' });
+    toast('刷新全部余额已开始（' + (r.total || '?') + ' 个号）', 'ok');
+    showBalanceBox(true);
+    pollBalanceAll();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('balanceClose').onclick = () => showBalanceBox(false);
+let balanceTimer = null;
+function showBalanceBox(on) { const b = $('balanceBox'); if (b) b.hidden = !on; }
+function renderBalanceAll(st) {
+  const list = $('balanceList'), note = $('balanceNote'), bar = $('balanceBar');
+  const total = st.total || 0, done = st.done || 0;
+  const items = st.items || [];
+  const ok = items.filter(i => i.status === 'ok').length;
+  const err = items.filter(i => i.status === 'error').length;
+  const skip = items.filter(i => i.status === 'skip').length;
+  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
+  if (!list) return;
+  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
+    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
+    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+}
+async function pollBalanceAll() {
+  clearTimeout(balanceTimer);
+  try {
+    const st = await api('balance_all/status');
+    renderBalanceAll(st);
+    if (st.running) { balanceTimer = setTimeout(pollBalanceAll, 1000); }
+    else { loadOverview(true); toast('刷新全部余额完成：成功 ' + (st.items || []).filter(i => i.status === 'ok').length + ' 个', 'ok'); }
+  } catch (e) { toast(e.message, 'err'); }
+}
 
 /* ── 模型 ─────────────────────────────────────────────────────────── */
 /* 实测上限标注：tests/scripts/probe_max_tokens.py --panel-out 写入探测结果，
@@ -2036,6 +2071,7 @@ const CFG_MAP = {
   model_locks_position: ['panel', 'model_locks_position'],
   checkin_hours: ['schedule', 'checkin_hours'], checkin_enabled: ['schedule', 'checkin_enabled'], growth_hours: ['schedule', 'growth_hours'], growth_enabled: ['schedule', 'growth_enabled'],
   keepalive_hours: ['schedule', 'keepalive_hours'], keepalive_enabled: ['schedule', 'keepalive_enabled'],
+  blackcat_hours: ['schedule', 'blackcat_hours'], blackcat_enabled: ['schedule', 'blackcat_enabled'],
   balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'], balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
   task_sweep_enabled: ['schedule', 'task_sweep_enabled'], task_sweep_minutes: ['schedule', 'task_sweep_minutes'],
   include_disabled_in_tasks: ['schedule', 'include_disabled_in_tasks'],
@@ -2125,6 +2161,7 @@ async function loadConfig() {
       else el.value = v == null ? (name.startsWith('strategy_') ? 'weighted_random' : '') : v;
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
+    cfgSnapshot = JSON.stringify(collectConfig());
     $('cfgNote').textContent = '';
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
 }
@@ -2188,6 +2225,26 @@ function collectConfig() {
   put(out, ['pool', 'prefer'], { key: preferState.key, dir: preferState.dir });
   return out;
 }
+/* 保存只提交真正变了的字段（与 NanShare 的 dirty 对比思路一致）：
+   JSON 相等即跳过；对象递归取子集，数组/标量整体当新值。 */
+function diffConfigValue(cur, base) {
+  if (JSON.stringify(cur) === JSON.stringify(base)) return undefined;
+  if (cur && base && typeof cur === 'object' && typeof base === 'object' && !Array.isArray(cur) && !Array.isArray(base)) {
+    const out = {}; let any = false;
+    for (const k of Object.keys(cur)) {
+      const d = diffConfigValue(cur[k], base[k]);
+      if (d !== undefined) { out[k] = d; any = true; }
+    }
+    return any ? out : undefined;
+  }
+  return cur;
+}
+const RESTART_FIELD_LABEL = {
+  state_file: 'state_file（状态文件）',
+  dns_servers: 'dns_servers（DNS 服务器）',
+  'upstream.blocked_dump_dir': 'upstream.blocked_dump_dir（拦截内容落盘目录）',
+};
+function restartFieldLabel(k) { return RESTART_FIELD_LABEL[k] || k; }
 /* Go 时长字段即时校验：空 = 沿用现值（collectConfig 跳过发送）；非空必须是
    ParseDuration 语法（30m / 2h / 600s / 1h30m，可组合可带小数）。与后端
    config.go normalize() 的 time.ParseDuration 同口径，脏值在前端就地标红，
@@ -2237,16 +2294,25 @@ $('cfgForm').onsubmit = async ev => {
     toast('「' + (el.closest('.fld')?.querySelector('.lb')?.textContent || firstBad) + '」' + DURATION_TIP, 'err');
     return;
   }
+  const full = collectConfig();
+  if (cfgSnapshot !== null && JSON.stringify(full) === cfgSnapshot) {
+    $('cfgNote').textContent = '没有配置变动';
+    toast('没有配置变动', 'ok');
+    return;
+  }
+  const payload = cfgSnapshot === null ? full : diffConfigValue(full, JSON.parse(cfgSnapshot));
+  if (!payload) { toast('没有配置变动', 'ok'); return; }
   const btn = $('btnCfgSave');
   btn.disabled = true; btn.textContent = '保存中…';
   try {
-    const r = await api('config', { method: 'POST', body: JSON.stringify(collectConfig()) });
-    const n = (r.restart_required || []).length;
-    toast(n ? '配置已保存，其中 ' + n + ' 项需重启进程生效' : '配置已保存并立即生效', 'ok');
+    const r = await api('config', { method: 'POST', body: JSON.stringify(payload) });
+    const names = (r.restart_required || []).map(restartFieldLabel);
+    toast(names.length ? '配置已保存，需要重启后生效：' + names.join('、') : '配置已保存并立即生效', 'ok');
     // 密钥可能已改：本次会话沿用新值，避免下一次轮询被 401。
     const k = $('cfgKey').value.trim();
     if (k) localStorage.setItem(LS_KEY, k);
-    loadConfig();
+    await loadConfig();
+    $('cfgNote').textContent = names.length ? '需重启：' + names.join('、') : '已保存并立即生效';
     loadOverview(true);
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '保存配置'; }
@@ -2398,17 +2464,6 @@ $('importFile').onchange = async () => {
 
 /* ── 顶部动作 ─────────────────────────────────────────────────────── */
 $('btnAdd').onclick = openAdd;
-$('btnRefresh').onclick = async () => {
-  const b = $('btnRefresh');
-  b.disabled = true; b.textContent = '刷新中…';
-  try {
-    await api('balance_all', { method: 'POST' });
-    await loadOverview(true);
-    toast('余额已从上游刷新', 'ok');
-  } catch (e) { toast('刷新失败：' + e.message, 'err'); await loadOverview(true); }
-  finally { b.disabled = false; b.textContent = '刷新'; }
-  if (view === 'logs') loadLogs();
-};
 
 /* ── 官方补偿（issue #189）─────────────────────────────────────────
    「查状态 → 待领才领」。

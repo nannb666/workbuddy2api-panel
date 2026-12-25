@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -652,9 +653,69 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 				EarliestRemaining: earliestRemaining,
 				ExpiryBuckets:     poolExpiryBuckets(buckets),
 			})
-			}(a, st.UID)
+		}(a, st.UID)
 	}
 	wg.Wait()
+	s.lastBalanceRefresh.Store(time.Now().UnixNano())
+}
+
+// BalanceProgress 单号余额刷新进度（面板「刷新全部余额」进度条使用）。
+type BalanceProgress struct {
+	UID      string
+	Nickname string
+	Status   string // ok | skip | error
+	Message  string
+}
+
+// RunBalanceRefreshNowProgress 带逐号进度回调的全量余额刷新（串行，面板排队用）。
+// 与 RunBalanceRefreshNow 的差异：逐个账号执行并回调，保证面板看到稳定的排队进度；
+// 401 同样禁用账号、成功同样写回积分快照并触发“有余额即解冻”的既有语义。
+func (s *Scheduler) RunBalanceRefreshNowProgress(report func(BalanceProgress)) {
+	expiringSoon := s.ExpiringSoonWindow()
+	includeDisabled := s.includeDisabledInTasks()
+	emit := func(p BalanceProgress) {
+		if report != nil {
+			report(p)
+		}
+	}
+	for _, st := range s.cfg.Pool.List() {
+		item := BalanceProgress{UID: st.UID, Nickname: st.Nickname}
+		if st.Disabled && !includeDisabled {
+			item.Status, item.Message = "skip", "已禁用，跳过"
+			emit(item)
+			continue
+		}
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			item.Status, item.Message = "skip", "凭据不完整，跳过"
+			emit(item)
+			continue
+		}
+		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+		if err != nil {
+			log.Printf("balance %s: %v", logfmt.Label(st.UID, st.Nickname), err)
+			var ue *upstream.Error
+			if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
+				s.cfg.Pool.Disable(st.UID, "401 unauthorized (billing)")
+				item.Status, item.Message = "error", "401 未授权，已禁用"
+			} else {
+				item.Status, item.Message = "error", "余额刷新失败："+err.Error()
+			}
+			emit(item)
+			continue
+		}
+		s.cfg.Pool.ReenableIfCredits(st.UID, remain, total)
+		s.cfg.Pool.SetCreditsSnapshot(st.UID, pool.CreditsSnapshot{
+			Remain:            remain,
+			Total:             total,
+			Expiring:          expiring,
+			EarliestAt:        earliestAt,
+			EarliestRemaining: earliestRemaining,
+			ExpiryBuckets:     poolExpiryBuckets(buckets),
+		})
+		item.Status, item.Message = "ok", fmt.Sprintf("余额 %d / %d", remain, total)
+		emit(item)
+	}
 	s.lastBalanceRefresh.Store(time.Now().UnixNano())
 }
 

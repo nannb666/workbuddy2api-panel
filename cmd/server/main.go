@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -265,25 +266,28 @@ func main() {
 	// 面板环形缓冲，供 /panel/api/logs 读取；控制台输出行为完全不变。
 	// live 承载可热改字段（api_key/soft_rate/脱敏开关），面板保存配置时在线替换。
 	live = livecfg.New(livecfg.Snapshot{
-		APIKey:                cfg.APIKey,
-		SoftCooldown:          cfg.SoftRateDur,
-		SanitizeFingerprints:  cfg.Features.SanitizeBlacklistFingerprints,
-		RecordClientInfo:      cfg.Logging.RequestClientInfo,
-		HiddenModels:          livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
-		BareModelIDs:          cfg.Models.BareIDs,
-		PreferredRealm:        cfg.Pool.PreferredRealm,
-		PromptMode:            cfg.Prompt.Mode,
-		PromptText:            cfg.PromptText,
-		PromptFallback:        cfg.Prompt.Fallback,
-		MaxPayloadBytes:       cfg.Server.MaxPayloadBytes,
-		RestrictionHold:       time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
-		RestrictionContinue:   cfg.Upstream.RestrictionContinue,
-		GlobalEnabled:         cfg.Global.Enabled,
-		EmbeddingsEnabled:     cfg.Features.EmbeddingsEnabled,
-		WatermarkStripEnabled: cfg.Features.WatermarkStripEnabled,
-		AllowlistEnabled:      len(livecfg.NormalizeAllowedModels(cfg.Models.Allowed)) > 0,
-		AllowedModels:         livecfg.NormalizeAllowedModels(cfg.Models.Allowed),
-		RecordContext:         cfg.Logging.RequestArchiveContext,
+		APIKey:                 cfg.APIKey,
+		SoftCooldown:           cfg.SoftRateDur,
+		SanitizeFingerprints:   cfg.Features.SanitizeBlacklistFingerprints,
+		RecordClientInfo:       cfg.Logging.RequestClientInfo,
+		HiddenModels:           livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
+		BareModelIDs:           cfg.Models.BareIDs,
+		PreferredRealm:         cfg.Pool.PreferredRealm,
+		PromptMode:             cfg.Prompt.Mode,
+		PromptText:             cfg.PromptText,
+		PromptFallback:         cfg.Prompt.Fallback,
+		MaxPayloadBytes:        cfg.Server.MaxPayloadBytes,
+		RestrictionHold:        time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
+		RestrictionContinue:    cfg.Upstream.RestrictionContinue,
+		GlobalEnabled:          cfg.Global.Enabled,
+		EmbeddingsEnabled:      cfg.Features.EmbeddingsEnabled,
+		WatermarkStripEnabled:  cfg.Features.WatermarkStripEnabled,
+		AllowlistEnabled:       len(livecfg.NormalizeAllowedModels(cfg.Models.Allowed)) > 0,
+		AllowedModels:          livecfg.NormalizeAllowedModels(cfg.Models.Allowed),
+		RecordContext:          cfg.Logging.RequestArchiveContext,
+		ConcurrencyWaitTimeout: cfg.ConcurrencyWaitTimeoutDur,
+		ConcurrencyWaitQueue:   cfg.Pool.ConcurrencyWaitQueue,
+		GrowthEnabled:          cfg.Schedule.GrowthEnabled,
 	})
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
@@ -355,7 +359,7 @@ func main() {
 		Upstream:         up,
 		Scheduler:        sch,
 		ProxyPool:        proxies,
-		AutoTasksEnabled: func() bool { return cfg.Schedule.GrowthEnabled },
+		AutoTasksEnabled: func() bool { return live.Load().GrowthEnabled },
 		AuthDir:          cfg.AuthDir,
 		APIKey:           cfg.APIKey,
 		RedisMode:        redisMode,
@@ -545,6 +549,9 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	if err != nil {
 		return nil, err
 	}
+	// 解析旧配置用于逐字段 diff：只有真正改动的项才允许出现在 restart_required。
+	// 旧配置读坏时 oldCfg 为 nil，restartRequiredFields 视为无改动。
+	oldCfg, _ := ParseConfig(oldRaw)
 
 	// 校验后的账号池排序同步到面板内存镜像：overview 下一轮轮询即可读到新值，
 	// 前端据此让其他打开的浏览器跟随。pn 为 nil 是测试里的裸调用路径，跳过。
@@ -592,25 +599,28 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
 	live.Store(livecfg.Snapshot{
-		APIKey:                newCfg.APIKey,
-		SoftCooldown:          newCfg.SoftRateDur,
-		SanitizeFingerprints:  newCfg.Features.SanitizeBlacklistFingerprints,
-		RecordClientInfo:      newCfg.Logging.RequestClientInfo,
-		HiddenModels:          livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
-		BareModelIDs:          newCfg.Models.BareIDs,
-		PreferredRealm:        newCfg.Pool.PreferredRealm,
-		PromptMode:            newCfg.Prompt.Mode,
-		PromptText:            newCfg.PromptText,
-		PromptFallback:        newCfg.Prompt.Fallback,
-		MaxPayloadBytes:       newCfg.Server.MaxPayloadBytes,
-		RestrictionHold:       time.Duration(newCfg.Upstream.RestrictionHoldSeconds) * time.Second,
-		RestrictionContinue:   newCfg.Upstream.RestrictionContinue,
-		GlobalEnabled:         newCfg.Global.Enabled,
-		EmbeddingsEnabled:     newCfg.Features.EmbeddingsEnabled,
-		WatermarkStripEnabled: newCfg.Features.WatermarkStripEnabled,
-		AllowlistEnabled:      len(livecfg.NormalizeAllowedModels(newCfg.Models.Allowed)) > 0,
-		AllowedModels:         livecfg.NormalizeAllowedModels(newCfg.Models.Allowed),
-		RecordContext:         newCfg.Logging.RequestArchiveContext,
+		APIKey:                 newCfg.APIKey,
+		SoftCooldown:           newCfg.SoftRateDur,
+		SanitizeFingerprints:   newCfg.Features.SanitizeBlacklistFingerprints,
+		RecordClientInfo:       newCfg.Logging.RequestClientInfo,
+		HiddenModels:           livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
+		BareModelIDs:           newCfg.Models.BareIDs,
+		PreferredRealm:         newCfg.Pool.PreferredRealm,
+		PromptMode:             newCfg.Prompt.Mode,
+		PromptText:             newCfg.PromptText,
+		PromptFallback:         newCfg.Prompt.Fallback,
+		MaxPayloadBytes:        newCfg.Server.MaxPayloadBytes,
+		RestrictionHold:        time.Duration(newCfg.Upstream.RestrictionHoldSeconds) * time.Second,
+		RestrictionContinue:    newCfg.Upstream.RestrictionContinue,
+		GlobalEnabled:          newCfg.Global.Enabled,
+		EmbeddingsEnabled:      newCfg.Features.EmbeddingsEnabled,
+		WatermarkStripEnabled:  newCfg.Features.WatermarkStripEnabled,
+		AllowlistEnabled:       len(livecfg.NormalizeAllowedModels(newCfg.Models.Allowed)) > 0,
+		AllowedModels:          livecfg.NormalizeAllowedModels(newCfg.Models.Allowed),
+		RecordContext:          newCfg.Logging.RequestArchiveContext,
+		ConcurrencyWaitTimeout: newCfg.ConcurrencyWaitTimeoutDur,
+		ConcurrencyWaitQueue:   newCfg.Pool.ConcurrencyWaitQueue,
+		GrowthEnabled:          newCfg.Schedule.GrowthEnabled,
 	})
 	up.SanitizeFingerprints.Store(newCfg.Features.SanitizeBlacklistFingerprints)
 	up.SetOptions(upstreamOptionsFrom(up.Options(), newCfg))
@@ -668,7 +678,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		reloadStore(newCfg.Upstash.URL, newCfg.Upstash.Token)
 	}
 
-	return restartRequiredFields(newCfg), nil
+	return restartRequiredFields(oldCfg, newCfg), nil
 }
 
 // applyCNChatBase 把 config cn.chat_base 装配进上游 client；空则保留内置默认，
@@ -706,13 +716,23 @@ func applyCNChatBase(up *upstream.Client, cfg *Config) {
 	}
 }
 
-// restartRequiredFields 返回本次改动中无法热生效、需要重启进程的字段名。
-// 恒返回完整清单中的"与当前进程装配期依赖相关"的项——面板据此提示用户。
-func restartRequiredFields(c *Config) []string {
+// restartRequiredFields 返回 old→new 的这次保存中「未改动但装配期依赖」之外，
+// 真正改了且无法热生效的字段名。只比较字段是否变化，不改任何东西就返回空。
+func restartRequiredFields(oldCfg, newCfg *Config) []string {
 	var out []string
-	// 目前仅 state_file 仍为装配期依赖（池状态/日志目录均随它初始化）。
-	if c.StateFile != "" {
+	if oldCfg == nil || newCfg == nil {
+		return out
+	}
+	// state_file 仍是装配期依赖（池状态/日志目录均随它初始化）。
+	if oldCfg.StateFile != newCfg.StateFile {
 		out = append(out, "state_file")
+	}
+	// DNS 解析器与内容拦截落盘目录在启动时注入，后改需重启。
+	if !slices.Equal(oldCfg.DNSServers, newCfg.DNSServers) {
+		out = append(out, "dns_servers")
+	}
+	if oldCfg.Upstream.BlockedDumpDir != newCfg.Upstream.BlockedDumpDir {
+		out = append(out, "upstream.blocked_dump_dir")
 	}
 	return out
 }

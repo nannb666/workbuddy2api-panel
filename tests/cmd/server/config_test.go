@@ -780,3 +780,21 @@ func TestExampleConfigParses(t *testing.T) {
 		t.Fatalf("parse config.example.json: %v", err)
 	}
 }
+
+func TestRestartRequiredFieldsOnlyReportsChanged(t *testing.T) {
+	base, err := ParseConfig([]byte(`{"state_file":"./data/state.json"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restartRequiredFields(base, base); len(got) != 0 {
+		t.Fatalf("unchanged config must not need restart: %v", got)
+	}
+	changed, err := ParseConfig([]byte(`{"state_file":"./data/other-state.json"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restartRequiredFields(base, changed)
+	if len(got) != 1 || got[0] != "state_file" {
+		t.Fatalf("changed state_file should be the only restart field, got %v", got)
+	}
+}

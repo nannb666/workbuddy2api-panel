@@ -695,7 +695,6 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <button class="icon ghost" id="btnTheme" title="切换明暗（跟随系统 → 浅色 → 深色）" aria-label="切换主题">
         <svg id="icoTheme" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg>
       </button>
-      <button id="btnRefresh">刷新</button>
       <button class="primary" id="btnAdd">添加账号</button>
     </div>
 
@@ -760,6 +759,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnProbeAll" title="按当前表格顺序逐个探活：401 直接禁用，已恢复的自动解禁/清冷却">全部探活</button>
           <button class="xs" id="btnCheckinAll">全部签到</button>
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
+          <button class="xs" id="btnBalanceAll" title="按当前表格顺序逐个刷新全部账号余额">刷新全部余额</button>
         </header>
         <div class="tbl-wrap">
         <table class="acc" id="accTable">
@@ -789,6 +789,12 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <button class="xs ghost" id="keepaliveClose">收起</button></div>
           <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="keepaliveBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
           <div id="keepaliveList"></div>
+        </div>
+        <div class="pad" id="balanceBox" hidden>
+          <div class="tq-head"><b>刷新全部余额</b><span class="hint" id="balanceNote"></span><span class="grow"></span>
+            <button class="xs ghost" id="balanceClose">收起</button></div>
+          <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="balanceBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
+          <div id="balanceList"></div>
         </div>
         <div class="pad" id="probeBox" hidden>
           <div class="tq-head"><b>全部探活</b><span class="hint" id="probeNote"></span><span class="grow"></span>
@@ -1174,6 +1180,16 @@ socks5://user:pass@host:port"></textarea></label>
                   <input type="checkbox" name="keepalive_enabled"></div>
                 <label class="fld"><span class="lb">保活时点（小时，逗号分隔）</span>
                   <input name="keepalive_hours" placeholder="22"></label>
+              </div>
+            </div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <div>
+                <div class="switch"><span class="lb">夜猫子对话补足</span>
+                  <input type="checkbox" name="blackcat_enabled" checked></div>
+                <label class="fld"><span class="lb">触发时点（小时，逗号分隔）</span>
+                  <input name="blackcat_hours" placeholder="23">
+                  <span class="hint">仅 23:00–08:00 计数窗口内生效，窗口外自动跳过</span></label>
               </div>
             </div>
             <div class="hr"></div>

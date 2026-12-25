@@ -90,3 +90,22 @@ func TestSaveRegionSchedulingHotAppliesAndRejectsInvalid(t *testing.T) {
 		t.Fatalf("invalid save changed strategy: %v", a)
 	}
 }
+
+func TestSaveConfigUnchangedReturnsNoRestart(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "config.json")
+	original := []byte(`{"pool":{"strategy":{"domestic":"weighted_random"}}}`)
+	if err := os.WriteFile(fp, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := pool.New("")
+	live := livecfg.New(livecfg.Snapshot{})
+	up := upstream.New()
+	sch := scheduler.New(scheduler.Config{})
+	restart, err := saveConfig(original, fp, live, p, up, sch, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restart) != 0 {
+		t.Fatalf("unchanged save must not report restart_required: %v", restart)
+	}
+}

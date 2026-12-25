@@ -48,6 +48,11 @@ type Snapshot struct {
 	AllowedModels    map[string]struct{}
 	// RecordContext 是否把请求上下文记入请求事件日志。
 	RecordContext bool
+	// ConcurrencyWaitTimeout/Queue 全池并发满时的等待参数（pool.concurrency_wait_*）。
+	ConcurrencyWaitTimeout time.Duration
+	ConcurrencyWaitQueue   int
+	// GrowthEnabled 自动成长任务开关（schedule.growth_enabled），面板 AutoTasksEnabled 用。
+	GrowthEnabled bool
 }
 
 // Holder 原子持有当前快照。

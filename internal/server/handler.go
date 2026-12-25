@@ -116,20 +116,22 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		return h.cfg.Live.Load()
 	}
 	return livecfg.Snapshot{
-		APIKey:                h.cfg.APIKey,
-		SoftCooldown:          h.cfg.SoftCooldown,
-		RecordClientInfo:      h.cfg.RecordClientInfo,
-		HiddenModels:          livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
-		PromptMode:            h.cfg.PromptMode,
-		PromptText:            h.cfg.PromptText,
-		PromptFallback:        h.cfg.PromptFallback,
-		MaxPayloadBytes:       h.cfg.MaxPayloadBytes,
-		RestrictionHold:       h.cfg.RestrictionHold,
-		RestrictionContinue:   h.cfg.RestrictionContinue,
-		GlobalEnabled:         h.cfg.GlobalEnabled,
-		EmbeddingsEnabled:     h.cfg.EmbeddingsEnabled,
-		WatermarkStripEnabled: h.cfg.WatermarkStripEnabled,
-		RecordContext:         h.cfg.RecordContext,
+		APIKey:                 h.cfg.APIKey,
+		SoftCooldown:           h.cfg.SoftCooldown,
+		RecordClientInfo:       h.cfg.RecordClientInfo,
+		HiddenModels:           livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
+		PromptMode:             h.cfg.PromptMode,
+		PromptText:             h.cfg.PromptText,
+		PromptFallback:         h.cfg.PromptFallback,
+		MaxPayloadBytes:        h.cfg.MaxPayloadBytes,
+		RestrictionHold:        h.cfg.RestrictionHold,
+		RestrictionContinue:    h.cfg.RestrictionContinue,
+		GlobalEnabled:          h.cfg.GlobalEnabled,
+		EmbeddingsEnabled:      h.cfg.EmbeddingsEnabled,
+		WatermarkStripEnabled:  h.cfg.WatermarkStripEnabled,
+		RecordContext:          h.cfg.RecordContext,
+		ConcurrencyWaitTimeout: h.cfg.ConcurrencyWaitTimeout,
+		ConcurrencyWaitQueue:   h.cfg.ConcurrencyWaitQueue,
 	}
 }
 
@@ -189,10 +191,19 @@ func (h *Handler) softCooldown() time.Duration {
 //   - canceled：客户端已断连
 //   - none：等待期间账号池变得完全不可用
 func (h *Handler) waitForConcurrency(ctx context.Context, model, realm string, crossRealm bool) (*auth.Auth, string) {
-	deadline := time.Now().Add(h.cfg.ConcurrencyWaitTimeout)
+	live := h.loadLive()
+	waitTimeout := live.ConcurrencyWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = h.cfg.ConcurrencyWaitTimeout
+	}
+	waitQueue := live.ConcurrencyWaitQueue
+	if waitQueue <= 0 {
+		waitQueue = h.cfg.ConcurrencyWaitQueue
+	}
+	deadline := time.Now().Add(waitTimeout)
 	n := h.concurrencyWaiters.Add(1)
 	defer h.concurrencyWaiters.Add(-1)
-	if n > int64(h.cfg.ConcurrencyWaitQueue) {
+	if n > int64(waitQueue) {
 		return nil, "queue_full"
 	}
 	backoff := 100 * time.Millisecond

@@ -137,6 +137,9 @@ type Panel struct {
 	// kaOnce/ka 「全部保活」后台任务状态（keepalivejob.go）。
 	kaOnce sync.Once
 	ka     *keepaliveState
+	// balOnce/bal 「刷新全部余额」后台任务状态（balancejob.go）。
+	balOnce sync.Once
+	bal     *balanceState
 
 	// tq* 手动任务队列：每账号一条 FIFO，账号内串行、账号间受 tqConc 限制。
 	tqMu     sync.Mutex
@@ -307,6 +310,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/keepalive_all", p.withAuth(p.keepaliveAll))
 	p.mux.HandleFunc("GET /panel/api/keepalive_all/status", p.withAuth(p.keepaliveAllStatus))
 	p.mux.HandleFunc("POST /panel/api/balance_all", p.withAuth(p.balanceAll))
+	p.mux.HandleFunc("GET /panel/api/balance_all/status", p.withAuth(p.balanceAllStatus))
 	p.mux.HandleFunc("GET /panel/api/packages", p.withAuth(p.packages))
 	p.mux.HandleFunc("GET /panel/api/usage", p.withAuth(p.usage))
 	p.mux.HandleFunc("POST /panel/api/usage/save", p.withAuth(p.usageSave))
@@ -938,23 +942,9 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 // 批量任务
 // ---------------------------------------------------------------------------
 
-// balanceAll 手动全量刷新余额：并发查上游、写回池内 credits（含解冻语义），
-// 完成后返回——面板紧接着拉 overview 即是最新值。账号量小（个位数），
-// 同步等待（上限受短 RPC 超时约束）比"触发后盲刷"体验更确定。
-func (p *Panel) balanceAll(w http.ResponseWriter, r *http.Request) {
-	if p.cfg.Scheduler == nil {
-		writeErr(w, http.StatusNotImplemented, "scheduler not available")
-		return
-	}
-	p.cfg.Scheduler.RunBalanceRefreshNow()
-	p.syncNicknames()
-	log.Printf("panel: 手动全量余额刷新完成")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": p.cfg.Pool.List()})
-}
-
 // compensation 查询全部账号的补偿活动状态（**只读**，不发起任何领取）。
 //
-// 与 balanceAll 同构：同步等待而非「触发后盲刷」——账号量小（个位数），
+// 同步等待而非「触发后盲刷」——账号量小（个位数），
 // 面板拿到响应即可直接渲染横幅，不用再轮询。
 func (p *Panel) compensation(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Scheduler == nil {

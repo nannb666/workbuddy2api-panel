@@ -40,7 +40,7 @@ func TestCNChatBaseOverride(t *testing.T) {
 // cn.chat_base 已通过 upstream.Options 热生效，不再要求重启。
 func TestCNChatBaseHotReload(t *testing.T) {
 	cfg := Default()
-	if slices.Contains(restartRequiredFields(cfg), "cn.chat_base") {
+	if slices.Contains(restartRequiredFields(cfg, cfg), "cn.chat_base") {
 		t.Fatal("cn.chat_base should be hot-reloaded, not restart-required")
 	}
 }
