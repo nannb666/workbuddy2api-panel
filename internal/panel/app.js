@@ -859,16 +859,30 @@ function proxyBoundCount(proxyID) {
 }
 
 // 固定代理选项文案：固定：德国 http(1)。没有协议就省略协议段，计数 0 也照常显示。
-function proxyOptionLabel(p, id, withCount) {
+// withHealth=true（账号池出口下拉）：用代理池最近一次探测的 latency_ms/status，
+// 不发新探测；健康只标延迟，不显示“健康”，异常状态按代理池用词显示（异常/被屏蔽/待检测）。
+function proxyOptionLabel(p, id, withCount, withHealth) {
   const name = p ? (p.name || p.url || '') : String(id || '').slice(0, 8);
   const proto = p && p.protocol ? ' ' + p.protocol : '';
   const count = withCount ? '(' + proxyBoundCount(p ? p.id : id) + ')' : '';
-  return '固定：' + name + proto + count;
+  let label = '固定：' + name + proto + count;
+  if (withHealth && p) {
+    const lat = Number(p.latency_ms || 0);
+    if (lat > 0) label += ' · ' + lat + 'ms';
+    const blocked = p.blocked_until && (new Date(p.blocked_until).getTime() > Date.now());
+    let st = '';
+    if (blocked || p.status === 'blocked') st = '被屏蔽';
+    else if (p.status === 'unhealthy') st = '异常';
+    else if (p.status === 'pending') st = '待检测';
+    else if (p.status === 'disabled' || p.enabled === false) st = '已停用';
+    if (st) label += ' · ' + st;
+  }
+  return label;
 }
 
 // withCount=true 只给账号池的出口下拉用；realm 默认出口下拉不显示计数
 // （那里的数字是"多少账号绑了它"，对选默认出口没有参考价值，反而误读）。
-function proxyOptionsHTML(binding, includeAll, withCount) {
+function proxyOptionsHTML(binding, includeAll, withCount, withHealth) {
   const s = proxySnapshot();
   const proxies = (s && s.proxies) || [];
   const mode = binding ? binding.mode : 'random';
@@ -877,12 +891,12 @@ function proxyOptionsHTML(binding, includeAll, withCount) {
     '<option value="direct"' + (mode === 'direct' ? ' selected' : '') + '>直连</option>';
   if (mode === 'fixed') {
     const p = proxies.find(x => x.id === id);
-    html += '<option value="fixed:' + esc(id) + '" selected>' + esc(proxyOptionLabel(p, id, withCount)) + '</option>';
+    html += '<option value="fixed:' + esc(id) + '" selected>' + esc(proxyOptionLabel(p, id, withCount, withHealth)) + '</option>';
   }
   if (includeAll) {
     for (const p of proxies) {
       if (mode === 'fixed' && p.id === id) continue;
-      html += '<option value="fixed:' + esc(p.id) + '">' + esc(proxyOptionLabel(p, p.id, withCount)) + '</option>';
+      html += '<option value="fixed:' + esc(p.id) + '">' + esc(proxyOptionLabel(p, p.id, withCount, withHealth)) + '</option>';
     }
   }
   return html;
@@ -890,13 +904,13 @@ function proxyOptionsHTML(binding, includeAll, withCount) {
 function accountProxyHTML(uid, realm) {
   const b = proxyBindingOf(uid);
   // 固定代理选项常显（不再等 focus 才填充），data-populated 防止 focusin 再重建。
-  return '<select class="proxy-sel" data-proxy-uid="' + esc(uid) + '" data-populated="1" title="账号出口：随机 / 直连 / 固定代理（括号内 = 已用该出口的账号数）">' +
-    proxyOptionsHTML(b, true, true) + '</select>';
+  return '<select class="proxy-sel" data-proxy-uid="' + esc(uid) + '" data-populated="1" title="账号出口：随机 / 直连 / 固定代理（括号内 = 已用该出口的账号数；延迟/异常来自代理池最近一次探测）">' +
+    proxyOptionsHTML(b, true, true, true) + '</select>';
 }
 function populateProxySelect(sel) {
   if (!sel || sel.dataset.populated === '1') return;
   const b = bindingFromValue(sel.value);
-  sel.innerHTML = proxyOptionsHTML(b, true, true);
+  sel.innerHTML = proxyOptionsHTML(b, true, true, true);
   sel.dataset.populated = '1';
 }
 async function saveProxyBinding(sel) {
