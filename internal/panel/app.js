@@ -1342,14 +1342,26 @@ $('btnProbeAll').onclick = async () => {
 $('probeClose').onclick = () => showProbeBox(false);
 let probeTimer = null;
 function showProbeBox(on) { const b = $('probeBox'); if (b) b.hidden = !on; }
+/* 批量任务统一进度文案：只报“当前账号 x / y”，不再逐条占行。 */
+function batchProgressNote(st) {
+  const total = st.total || 0, done = st.done || 0;
+  const failed = (st.items || []).filter(i => i.status !== 'ok' && i.status !== 'skip').length;
+  const head = st.running ? '当前账号 ' + Math.min(done + 1, total) + ' / ' + total : '已完成 ' + done + ' / ' + total;
+  return head + (failed ? ' · 失败 ' + failed : '');
+}
+/* 批量任务明细只留失败条目，成功/跳过不再占行。 */
+function renderBatchFailures(list, items) {
+  if (!list) return;
+  const fails = (items || []).filter(i => i.status !== 'ok' && i.status !== 'skip');
+  list.innerHTML = fails.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
+    fails.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag bad">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
+    '</tbody></table></div>' : '';
+}
 function renderProbeAll(st) {
   const list = $('probeList'), note = $('probeNote');
   if (!list) return;
-  const items = st.items || [];
-  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + (st.done || 0) + ' / ' + (st.total || 0);
-  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
-    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : 'bad') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
-    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+  if (note) note.textContent = batchProgressNote(st);
+  renderBatchFailures(list, st.items || []);
 }
 async function pollProbeAll() {
   clearTimeout(probeTimer);
@@ -1374,16 +1386,9 @@ function showCheckinBox(on) { const b = $('checkinBox'); if (b) b.hidden = !on; 
 function renderCheckin(st) {
   const list = $('checkinList'), note = $('checkinNote'), bar = $('checkinBar');
   const total = st.total || 0, done = st.done || 0;
-  const items = st.items || [];
-  const ok = items.filter(i => i.status === 'ok').length;
-  const err = items.filter(i => i.status === 'error').length;
-  const skip = items.filter(i => i.status === 'skip').length;
-  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (note) note.textContent = batchProgressNote(st);
   if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
-  if (!list) return;
-  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
-    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
-    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+  renderBatchFailures(list, st.items || []);
 }
 async function pollCheckin() {
   clearTimeout(checkinTimer);
@@ -1408,16 +1413,9 @@ function showKeepaliveBox(on) { const b = $('keepaliveBox'); if (b) b.hidden = !
 function renderKeepalive(st) {
   const list = $('keepaliveList'), note = $('keepaliveNote'), bar = $('keepaliveBar');
   const total = st.total || 0, done = st.done || 0;
-  const items = st.items || [];
-  const ok = items.filter(i => i.status === 'ok').length;
-  const err = items.filter(i => i.status === 'error').length;
-  const skip = items.filter(i => i.status === 'skip').length;
-  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (note) note.textContent = batchProgressNote(st);
   if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
-  if (!list) return;
-  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
-    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
-    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+  renderBatchFailures(list, st.items || []);
 }
 async function pollKeepalive() {
   clearTimeout(keepaliveTimer);
@@ -1442,16 +1440,9 @@ function showBalanceBox(on) { const b = $('balanceBox'); if (b) b.hidden = !on; 
 function renderBalanceAll(st) {
   const list = $('balanceList'), note = $('balanceNote'), bar = $('balanceBar');
   const total = st.total || 0, done = st.done || 0;
-  const items = st.items || [];
-  const ok = items.filter(i => i.status === 'ok').length;
-  const err = items.filter(i => i.status === 'error').length;
-  const skip = items.filter(i => i.status === 'skip').length;
-  if (note) note.textContent = (st.running ? '执行中 ' : '已完成 ') + done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + err + (skip ? ' · 跳过 ' + skip : '');
+  if (note) note.textContent = batchProgressNote(st);
   if (bar) bar.style.width = (total ? Math.min(100, Math.round(done / total * 100)) : 0) + '%';
-  if (!list) return;
-  list.innerHTML = items.length ? '<div class="tbl-wrap"><table class="acc"><thead><tr><th>账号</th><th>状态</th><th>结果</th></tr></thead><tbody>' +
-    items.map(it => '<tr><td>' + esc(it.nickname || it.uid) + '</td><td><span class="tag ' + (it.status === 'ok' ? 'ok' : it.status === 'error' ? 'bad' : 'mute') + '">' + esc(it.status) + '</span></td><td>' + esc(it.message || '') + '</td></tr>').join('') +
-    '</tbody></table></div>' : '<div class="empty">等待结果…</div>';
+  renderBatchFailures(list, st.items || []);
 }
 async function pollBalanceAll() {
   clearTimeout(balanceTimer);
