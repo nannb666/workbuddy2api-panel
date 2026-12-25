@@ -78,12 +78,10 @@ func main() {
 		}
 	}
 
-	// 网关自己的设备身份：与官方 5.13.2 同口径，登录 /auth/state 与 sessions/report 共用。
-	dev, err := deviceid.LoadOrCreate(stateSibling(cfg.StateFile, "device-id"))
-	if err != nil {
-		log.Fatalf("device id: %v", err)
-	}
-	log.Printf("device identity: %s (%s)", dev.DeviceID, dev.DeviceName)
+	// 每账号设备身份：登录 /auth/state 生成候选中选，登录成功绑定 uid；
+	// sessions/report 共用同一个值（data/device-ids/<uid>.json）。
+	deviceIDs := deviceid.NewStore(stateSibling(cfg.StateFile, "device-ids"))
+	presenceDir := stateSibling(cfg.StateFile, "session-presence")
 
 	auths, err := auth.LoadDir(cfg.AuthDir)
 	if err != nil {
@@ -169,8 +167,6 @@ func main() {
 	}
 
 	up := upstream.New()
-	up.PresenceDeviceID = dev.DeviceID
-	up.PresenceDeviceName = dev.DeviceName
 
 	// 积分保底的「收费」兜底判据：接上游模型目录的积分倍率表。本地实测台账无观测
 	// 时用它判收费——否则「没学过」恒等于「放行」，高价新模型会把触底号一笔打穿
@@ -226,6 +222,7 @@ func main() {
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
 		Upstream:       up,
+		DeviceIDs:      deviceIDs,
 		CheckinHours:   cfg.Schedule.CheckinHours,
 		KeepaliveHours: cfg.Schedule.KeepaliveHours,
 		BlackcatHours:  cfg.Schedule.BlackcatHours,
@@ -371,8 +368,8 @@ func main() {
 		ProxyPool:        proxies,
 		AutoTasksEnabled: func() bool { return live.Load().GrowthEnabled },
 		AuthDir:          cfg.AuthDir,
-		DeviceID:         dev.DeviceID,
-		DeviceName:       dev.DeviceName,
+		DeviceIDs:        deviceIDs,
+		PresenceDir:      presenceDir,
 		APIKey:           cfg.APIKey,
 		RedisMode:        redisMode,
 		StickyCount:      sessCount,

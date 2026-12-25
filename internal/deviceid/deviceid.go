@@ -1,8 +1,8 @@
-// Package deviceid 持久化网关自己的设备身份（data/device-id）。
+// Package deviceid 持久化每账号的网关设备身份（data/device-ids/<uid>.json）。
 //
-// 对齐官方 5.13.2 的 getStableDeviceId()/getFriendlyDeviceName()：同一台机器
-// 所有账号、登录 /auth/state 与 sessions/report 共用同一个 device_id。
-// 文件内容：{"device_id":"<uuid>","device_name":"workbuddy2api"}。
+// 每个账号一个 device_id：登录 /auth/state 时先生成一个候选，登录成功即绑定到该
+// uid 并落盘；之后 sessions/report 与再次登录都用同一个值。文件内容：
+// {"device_id":"<uuid>","device_name":"workbuddy2api"}。
 package deviceid
 
 import (
@@ -13,58 +13,147 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
-// Identity 是 data/device-id 文件的内容。
+// Identity 是 data/device-ids/<uid>.json 的内容。
 type Identity struct {
 	DeviceID   string `json:"device_id"`
 	DeviceName string `json:"device_name"`
 }
 
 // DefaultDeviceName 默认设备名。官方取自主机名，但 Docker 的 hostname 每次
-// 重建都会变（容器 ID），那会让 fingerprint 跟着变、每次重启都重报 report。
+// 重建都会变（容器 ID），那会让 fingerprint 跟着变。
 const DefaultDeviceName = "workbuddy2api"
 
-// LoadOrCreate 读取 path；文件不存在时生成稳定 UUID 并原子写入。
-// device_id 必须是官方 X-Device-Id 可接受的形态（8-64 位小写字母/数字/连字符）。
-func LoadOrCreate(path string) (*Identity, error) {
-	raw, err := os.ReadFile(path)
-	if err == nil {
-		var v Identity
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return nil, fmt.Errorf("parse device id %s: %w", path, err)
-		}
-		if !validDeviceID(v.DeviceID) {
-			return nil, fmt.Errorf("invalid device_id in %s", path)
-		}
-		if v.DeviceName == "" {
-			v.DeviceName = DefaultDeviceName
-		}
-		return &v, nil
+// Store 管理 data/device-ids 目录下的每账号设备身份。
+type Store struct {
+	dir string
+	mu  sync.Mutex
+}
+
+// NewStore 以目录构建 Store（目录按需创建）。
+func NewStore(dir string) *Store { return &Store{dir: dir} }
+
+// Dir 返回存储目录。
+func (s *Store) Dir() string { return s.dir }
+
+func validUID(uid string) bool {
+	if uid == "" || len(uid) > 64 {
+		return false
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read device id: %w", err)
+	for _, c := range uid {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
 	}
+	return true
+}
+
+func (s *Store) path(uid string) (string, error) {
+	if !validUID(uid) {
+		return "", fmt.Errorf("invalid uid for device id: %q", uid)
+	}
+	return filepath.Join(s.dir, uid+".json"), nil
+}
+
+// Get 读取账号的设备身份；文件不存在返回 (nil, nil)。
+func (s *Store) Get(uid string) (*Identity, error) {
+	p, err := s.path(uid)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v Identity
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, fmt.Errorf("parse device id %s: %w", p, err)
+	}
+	if !validDeviceID(v.DeviceID) {
+		return nil, fmt.Errorf("invalid device_id in %s", p)
+	}
+	if v.DeviceName == "" {
+		v.DeviceName = DefaultDeviceName
+	}
+	return &v, nil
+}
+
+// GetOrCreate 读取账号设备身份；不存在就生成并持久化。
+func (s *Store) GetOrCreate(uid string) (*Identity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, err := s.Get(uid)
+	if err != nil || v != nil {
+		return v, err
+	}
+	v, err = NewIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.setLocked(uid, v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// Set 覆盖写账号设备身份（登录成功时把 /auth/state 用的候选值绑定给 uid）。
+func (s *Store) Set(uid string, v *Identity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setLocked(uid, v)
+}
+
+func (s *Store) setLocked(uid string, v *Identity) error {
+	if v == nil || !validDeviceID(v.DeviceID) {
+		return fmt.Errorf("invalid device identity for uid %q", uid)
+	}
+	if v.DeviceName == "" {
+		v.DeviceName = DefaultDeviceName
+	}
+	p, err := s.path(uid)
+	if err != nil {
+		return err
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// Remove 删除账号设备身份文件（账号被删除时调用）。
+func (s *Store) Remove(uid string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.path(uid)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// NewIdentity 生成新的随机设备身份（登录 /auth/state 之前调用）。
+func NewIdentity() (*Identity, error) {
 	id, err := newUUID()
 	if err != nil {
 		return nil, fmt.Errorf("generate device id: %w", err)
 	}
-	v := &Identity{DeviceID: id, DeviceName: DefaultDeviceName}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return nil, err
-	}
-	return v, nil
+	return &Identity{DeviceID: id, DeviceName: DefaultDeviceName}, nil
 }
 
 func validDeviceID(s string) bool {

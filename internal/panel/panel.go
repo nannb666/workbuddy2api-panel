@@ -16,6 +16,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/balance"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
@@ -38,15 +40,15 @@ import (
 
 // Config 面板依赖（main 装配注入）。
 type Config struct {
-	Pool       *pool.Pool
-	Upstream   *upstream.Client
-	Scheduler  *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
-	AuthDir    string               // OAuth 登录完成后凭证落盘目录
-	DeviceID   string               // 全局设备身份（data/device-id），登录 /auth/state 与 sessions/report 共用
-	DeviceName string               // 设备名（X-Device-Name）
-	APIKey     string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode  string               // "upstash" / "noop"，仅观测透出
-	Version    string               // 面板版本号（展示用）
+	Pool        *pool.Pool
+	Upstream    *upstream.Client
+	Scheduler   *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	AuthDir     string               // OAuth 登录完成后凭证落盘目录
+	DeviceIDs   *deviceid.Store      // 每账号设备身份（data/device-ids/<uid>.json）
+	PresenceDir string               // data/session-presence（账号删除时一并清 marker）
+	APIKey      string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode   string               // "upstash" / "noop"，仅观测透出
+	Version     string               // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -209,8 +211,10 @@ const loginTTL = 15 * time.Minute
 
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
-	created time.Time
-	realm   string // "cn" / "global"，缺省 cn
+	created    time.Time
+	realm      string // "cn" / "global"，缺省 cn
+	DeviceID   string // 本次 /auth/state 用的候选设备 ID（登录成功绑定到 uid）
+	DeviceName string
 }
 
 // New 构建面板。
@@ -927,6 +931,17 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.ProxyPool != nil {
 		if err := p.cfg.ProxyPool.Unbind(uid); err != nil {
 			log.Printf("panel: remove uid=%s（代理绑定解绑失败: %v）", uid, err)
+		}
+	}
+	// 删除账号时把该账号的 device 身份和 session-presence marker 一并删掉。
+	if p.cfg.DeviceIDs != nil {
+		if err := p.cfg.DeviceIDs.Remove(uid); err != nil {
+			log.Printf("panel: remove uid=%s（设备身份删除失败: %v）", uid, err)
+		}
+	}
+	if p.cfg.PresenceDir != "" {
+		if err := os.Remove(filepath.Join(p.cfg.PresenceDir, uid+".json")); err != nil && !os.IsNotExist(err) {
+			log.Printf("panel: remove uid=%s（session-presence marker 删除失败: %v）", uid, err)
 		}
 	}
 	fileMsg := ""

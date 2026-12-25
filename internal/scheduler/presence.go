@@ -6,7 +6,7 @@
 // 300s，404/501 则 30 分钟后再试；refresh 被拒后 stopUntilNextLogin。
 //
 // 本实现用一个 1s tick 的调度器维护每账号下次执行时刻。device id/name 来自
-// data/device-id（全池共用），与登录 /auth/state 的 X-Device-Id 是同一个值。
+// data/device-ids/<uid>.json（每账号一个，与登录 /auth/state 的 X-Device-Id 同值）。
 package scheduler
 
 import (
@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -50,9 +51,8 @@ type presenceEntry struct {
 
 // presenceFingerprint 与官方 currentFingerprint 同构：deviceId + deviceName + uid +
 // enterpriseId。只需在进程内比较并持久化 hash 即可。
-func (s *Scheduler) presenceFingerprint(a *auth.Auth) string {
-	raw := s.cfg.Upstream.PresenceDeviceID + "\x1f" + s.cfg.Upstream.PresenceDeviceName +
-		"\x1f" + a.UID + "\x1f" + a.EnterpriseID
+func presenceFingerprint(a *auth.Auth, deviceID, deviceName string) string {
+	raw := deviceID + "\x1f" + deviceName + "\x1f" + a.UID + "\x1f" + a.EnterpriseID
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -92,14 +92,21 @@ func writePresenceMarker(path string, a *auth.Auth, deviceID, deviceName, fp str
 // presenceOnce 执行一个账号的 report（fingerprint 去重）+ heartbeat，返回服务端给的
 // next_heartbeat_seconds（0 = 没给，调用方按默认 30s）。
 func (s *Scheduler) presenceOnce(a *auth.Auth, dir string) (int, error) {
-	fp := s.presenceFingerprint(a)
+	if s.cfg.DeviceIDs == nil {
+		return 0, fmt.Errorf("device id store not configured")
+	}
+	dev, err := s.cfg.DeviceIDs.GetOrCreate(a.UID)
+	if err != nil {
+		return 0, err
+	}
+	fp := presenceFingerprint(a, dev.DeviceID, dev.DeviceName)
 	path := filepath.Join(dir, a.UID+".json")
 	if readPresenceFingerprint(path) != fp {
-		if err := s.cfg.Upstream.ReportSessionPresence(a); err != nil {
+		if err := s.cfg.Upstream.ReportSessionPresenceWithDevice(a, dev.DeviceID, dev.DeviceName); err != nil {
 			log.Printf("presence %s: report: %v", logfmt.Label(a.UID, a.NicknameValue()), err)
 			return 0, err
 		}
-		if err := writePresenceMarker(path, a, s.cfg.Upstream.PresenceDeviceID, s.cfg.Upstream.PresenceDeviceName, fp); err != nil {
+		if err := writePresenceMarker(path, a, dev.DeviceID, dev.DeviceName, fp); err != nil {
 			log.Printf("presence %s: write marker: %v", logfmt.Label(a.UID, a.NicknameValue()), err)
 		}
 	}
@@ -146,6 +153,13 @@ func presenceRetryDelay(err error) time.Duration {
 		return presenceTemporarySkip
 	}
 	return 0
+}
+
+// MarkPresenceReported 供登录流程在 login 后立即 report 成功时写 marker，
+// 避免调度循环看到无 marker 又重复 report 一次。
+func MarkPresenceReported(dir string, a *auth.Auth, deviceID, deviceName string) error {
+	return writePresenceMarker(filepath.Join(dir, a.UID+".json"), a, deviceID, deviceName,
+		presenceFingerprint(a, deviceID, deviceName))
 }
 
 // StartSessionPresence 启动官方同款会话存在调度（ctx 取消即停）。

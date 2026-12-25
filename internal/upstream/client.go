@@ -859,11 +859,6 @@ type Client struct {
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
 
-	// PresenceDeviceID / PresenceDeviceName 5.13.2 session presence 的全局设备身份，
-	// 来自 data/device-id，全池账号共用（对齐官方 getStableDeviceId）。
-	PresenceDeviceID   string
-	PresenceDeviceName string
-
 	ChatBaseCN    string
 	BillingBaseCN string
 	// WebBaseCN 官网（workbuddy.cn）域：部分「任务领奖」类接口只在此域提供

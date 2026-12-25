@@ -7,38 +7,53 @@ import (
 	"testing"
 )
 
-func TestLoadOrCreatePersistsStableIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "device-id")
-	a, err := LoadOrCreate(path)
+func TestStoreGetOrCreatePersistsPerAccount(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	a, err := s.GetOrCreate("uid-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(a.DeviceID) != 36 || a.DeviceName != DefaultDeviceName {
 		t.Fatalf("identity=%+v", a)
 	}
-	b, err := LoadOrCreate(path)
-	if err != nil {
-		t.Fatal(err)
+	b, err := s.GetOrCreate("uid-1")
+	if err != nil || b.DeviceID != a.DeviceID {
+		t.Fatalf("second load changed: %+v vs %+v err=%v", b, a, err)
 	}
-	if b.DeviceID != a.DeviceID || b.DeviceName != a.DeviceName {
-		t.Fatalf("second load changed identity: %+v vs %+v", a, b)
+	c, err := s.GetOrCreate("uid-2")
+	if err != nil || c.DeviceID == a.DeviceID {
+		t.Fatalf("per-account ids should differ: %+v vs %+v err=%v", c, a, err)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Join(dir, "uid-1.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var m map[string]string
-	if err := json.Unmarshal(raw, &m); err != nil || m["device_id"] != a.DeviceID || m["device_name"] != a.DeviceName {
-		t.Fatalf("file content=%s err=%v", raw, err)
+	if json.Unmarshal(raw, &m) != nil || m["device_id"] != a.DeviceID {
+		t.Fatalf("file content=%s", raw)
 	}
 }
 
-func TestLoadOrCreateRejectsInvalidID(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "device-id")
-	if err := os.WriteFile(path, []byte(`{"device_id":"bad id","device_name":"x"}`), 0o600); err != nil {
+func TestStoreSetAndRemove(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	dev, _ := NewIdentity()
+	if err := s.Set("uid-1", dev); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(path); err == nil {
-		t.Fatal("invalid device_id accepted")
+	got, err := s.Get("uid-1")
+	if err != nil || got == nil || got.DeviceID != dev.DeviceID {
+		t.Fatalf("get after set: %+v err=%v", got, err)
+	}
+	if err := s.Remove("uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Get("uid-1")
+	if err != nil || got != nil {
+		t.Fatalf("after remove: %+v err=%v", got, err)
+	}
+	if _, err := s.GetOrCreate("../evil"); err == nil {
+		t.Fatal("path traversal uid accepted")
 	}
 }

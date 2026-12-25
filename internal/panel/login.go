@@ -11,8 +11,6 @@ package panel
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,7 +22,9 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/scheduler"
 )
 
 // loginSite 按 realm 返回官方登录站点（CN=workbuddy，global=workbuddy-ai）。
@@ -41,24 +41,15 @@ func loginEndpoints(realm string) (state, token, account, origin string) {
 var loginHTTP = &http.Client{Timeout: 30 * time.Second}
 
 // loginDeviceHeaders 5.13.2 新增 device-report 头：auth/state 与 sessions/report 都要。
-// 官方是整机唯一的 getStableDeviceId()；这里用 data/device-id 的全局 DeviceID，
-// 与 sessions/report 共用同一个值。
-func (p *Panel) loginDeviceHeaders() map[string]string {
-	id := p.cfg.DeviceID
-	name := p.cfg.DeviceName
-	if id == "" {
-		// 兜底：极端未注入身份时仍给一个稳定值（老测试路径）。
-		host, _ := os.Hostname()
-		sum := sha256.Sum256([]byte("wb2api-login-device:" + host))
-		id = hex.EncodeToString(sum[:16])
-		name = host
-	}
+// 每账号一个 device_id：loginStart 先生成候选 Identity，登录成功后绑定 uid 落盘。
+func loginDeviceHeaders(dev *deviceid.Identity) map[string]string {
+	name := dev.DeviceName
 	if name == "" {
-		name = "workbuddy2api"
+		name = deviceid.DefaultDeviceName
 	}
 	return map[string]string{
-		"X-Device-Id":         id,
-		"X-Channel-Device-Id": id,
+		"X-Device-Id":         dev.DeviceID,
+		"X-Channel-Device-Id": dev.DeviceID,
 		"X-Device-Name":       url.QueryEscape(name),
 	}
 }
@@ -135,8 +126,13 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	}
 	site := loginSite(realm)
 	epState, _, _, _ := site.Endpoints()
+	dev, err := deviceid.NewIdentity()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "generate device id: "+err.Error())
+		return
+	}
 	hdr := site.HeadersForState("")
-	for k, v := range p.loginDeviceHeaders() {
+	for k, v := range loginDeviceHeaders(dev) {
 		hdr[k] = v
 	}
 	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), hdr)
@@ -160,7 +156,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			delete(p.logins, s)
 		}
 	}
-	p.logins[st.State] = loginSession{created: time.Now(), realm: realm}
+	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, DeviceID: dev.DeviceID, DeviceName: dev.DeviceName}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
@@ -253,9 +249,26 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	p.cfg.Pool.Add(a)
 	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
+	// 本次 /auth/state 用过的候选 device id 在登录成功后绑定到 uid，落盘供后续
+	// sessions/report 复用同一个值。
+	dev := &deviceid.Identity{DeviceID: sess.DeviceID, DeviceName: sess.DeviceName}
+	if dev.DeviceID == "" {
+		if d, derr := deviceid.NewIdentity(); derr == nil {
+			dev = d
+		}
+	}
+	if p.cfg.DeviceIDs != nil {
+		if err := p.cfg.DeviceIDs.Set(acct.UID, dev); err != nil {
+			log.Printf("panel: 保存设备身份 uid=%s: %v", acct.UID, err)
+		}
+	}
 	// 5.13.2 新登录会话服务：登录后立即上报设备并打一次心跳（失败不阻断登录）。
-	if err := p.cfg.Upstream.ReportSessionPresence(a); err != nil {
+	if err := p.cfg.Upstream.ReportSessionPresenceWithDevice(a, dev.DeviceID, dev.DeviceName); err != nil {
 		log.Printf("panel: 登录会话上报 uid=%s: %v", acct.UID, err)
+	} else if p.cfg.PresenceDir != "" {
+		if err := scheduler.MarkPresenceReported(p.cfg.PresenceDir, a, dev.DeviceID, dev.DeviceName); err != nil {
+			log.Printf("panel: 写 session-presence marker uid=%s: %v", acct.UID, err)
+		}
 	}
 	if _, err := p.cfg.Upstream.SessionHeartbeat(a); err != nil {
 		log.Printf("panel: 登录会话心跳 uid=%s: %v", acct.UID, err)

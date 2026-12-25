@@ -23,7 +23,7 @@ const (
 
 // sessionPresenceRequest 构造会话存在请求（Authorization + 桌面公共头）。
 // report 必须带 X-Device-Id/X-Channel-Device-Id，否则上游 400（实测）。
-func (c *Client) sessionPresenceRequest(a *auth.Auth, path string, withDevice bool) (*http.Request, error) {
+func (c *Client) sessionPresenceRequest(a *auth.Auth, path string, deviceID, deviceName string) (*http.Request, error) {
 	req, err := http.NewRequest(http.MethodPost, c.chatBase(a)+path, nil)
 	if err != nil {
 		return nil, err
@@ -34,28 +34,31 @@ func (c *Client) sessionPresenceRequest(a *auth.Auth, path string, withDevice bo
 	if d := a.DomainValue(); d != "" {
 		req.Header.Set("X-Domain", d)
 	}
-	if withDevice {
-		// 官方 device-report 头（5.13.2）：全机同一个 getStableDeviceId()，
-		// 与 /auth/state 登录时用的 data/device-id 必须一致。
-		id := c.PresenceDeviceID
-		if id == "" {
-			id = deriveAccountStableID(a.UID, "device-report")
-		}
-		req.Header.Set("X-Device-Id", id)
-		req.Header.Set("X-Channel-Device-Id", id)
-		if c.PresenceDeviceName != "" {
-			req.Header.Set("X-Device-Name", url.QueryEscape(c.PresenceDeviceName))
+	if deviceID != "" {
+		// 官方 device-report 头（5.13.2）：同一个 device_id 在 auth/state 与 report 共用。
+		req.Header.Set("X-Device-Id", deviceID)
+		req.Header.Set("X-Channel-Device-Id", deviceID)
+		if deviceName != "" {
+			req.Header.Set("X-Device-Name", url.QueryEscape(deviceName))
 		}
 	}
 	return req, nil
 }
 
-// ReportSessionPresence 上报当前设备的登录会话（登录后调用；错误可忽略）。
+// ReportSessionPresence 上报当前设备的登录会话（兼容旧调用：无设备 id 时按 uid 派生）。
 func (c *Client) ReportSessionPresence(a *auth.Auth) error {
+	return c.ReportSessionPresenceWithDevice(a, "", "")
+}
+
+// ReportSessionPresenceWithDevice 上报登录会话，带账号自己的 device id/name。
+func (c *Client) ReportSessionPresenceWithDevice(a *auth.Auth, deviceID, deviceName string) error {
 	if a == nil || a.AccessTokenValue() == "" {
 		return nil
 	}
-	req, err := c.sessionPresenceRequest(a, sessionReportPath, true)
+	if deviceID == "" {
+		deviceID = deriveAccountStableID(a.UID, "device-report")
+	}
+	req, err := c.sessionPresenceRequest(a, sessionReportPath, deviceID, deviceName)
 	if err != nil {
 		return err
 	}
@@ -68,7 +71,7 @@ func (c *Client) SessionHeartbeat(a *auth.Auth) (int, error) {
 	if a == nil || a.AccessTokenValue() == "" {
 		return 0, nil
 	}
-	req, err := c.sessionPresenceRequest(a, sessionHeartbeatPath, false)
+	req, err := c.sessionPresenceRequest(a, sessionHeartbeatPath, "", "")
 	if err != nil {
 		return 0, err
 	}
