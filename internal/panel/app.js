@@ -641,6 +641,7 @@ function renderAccounts(list) {
           '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>') +
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
         '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
+        '<button class="xs ghost" data-a="sessions" data-u="' + esc(s.uid) + '" title="设备管理：查看登录设备，可踢掉非当前设备的旧设备">设备管理</button>' +
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
@@ -1319,6 +1320,8 @@ $('accBody').addEventListener('click', async ev => {
       toast('已恢复选号', 'ok');
     } else if (a === 'tasks') {
       openTasks(u);
+    } else if (a === 'sessions') {
+      openSessions(u);
     } else if (a === 'remove') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/remove', { method: 'POST' });
       toast(r.file_error ? '已移除（凭证文件删除失败：' + r.file_error + '）' : '已移除', 'ok');
@@ -2675,6 +2678,84 @@ function openTasks(uid) {
   startTqPoll(); // 队列进度 2.5 秒刷新
 }
 function closeTasks() { $('taskVeil').classList.remove('on'); taskUID = null; stopTqPoll(); }
+
+/* ── 设备管理（账号级）────────────────────────────────────────────── */
+let sessUID = null, sessData = null;
+function sessTime(sec) { return sec ? fmtLocalDateTime(Number(sec) * 1000) : '—'; }
+function openSessions(uid) {
+  sessUID = uid; sessData = null;
+  $('sessWho').textContent = '· ' + uid.slice(0, 16);
+  $('sessVeil').classList.add('on');
+  loadSessions();
+}
+function closeSessions() { $('sessVeil').classList.remove('on'); sessUID = null; sessData = null; }
+async function loadSessions() {
+  const uid = sessUID; if (!uid) return;
+  $('sessState').hidden = false; $('sessState').textContent = '加载中…';
+  $('sessTable').hidden = true;
+  try {
+    const d = await api('accounts/' + encodeURIComponent(uid) + '/sessions');
+    if (sessUID !== uid) return;
+    sessData = d;
+    renderSessions(d);
+  } catch (e) {
+    $('sessState').hidden = false; $('sessState').textContent = '查询失败：' + e.message;
+    $('sessTable').hidden = true;
+  }
+}
+function renderSessions(d) {
+  const devs = d.known_devices || [];
+  const cur = d.current_device_id || '';
+  const others = devs.filter(x => x.device_id !== cur).length;
+  $('sessState').hidden = true; $('sessTable').hidden = false;
+  $('sessNote').textContent = '共 ' + devs.length + ' 个设备 · 当前设备 ' + (cur ? 1 : 0) + ' 个 · 其它 ' + others + ' 个' +
+    (d.unknown_device_count ? ' · 未知设备 ' + d.unknown_device_count : '');
+  $('btnSessRevokeOthers').disabled = others === 0;
+  $('sessBody').innerHTML = devs.length ? devs.map(it => {
+    const isCur = it.device_id === cur;
+    const meta = [it.client_product, it.client_version, it.client_platform_label].filter(Boolean).join(' / ') || '—';
+    const reg = [it.last_active_region_ip, it.last_active_region_label].filter(Boolean).join(' · ') || '—';
+    const sess = it.sessions || [];
+    return '<tr' + (isCur ? ' class="cur"' : '') + '><td>' +
+      '<div class="nm">' + esc(it.device_name || it.device_id) + (isCur ? ' <span class="tag ok">当前设备</span>' : '') + '</div>' +
+      '<div class="id">' + esc(it.device_id) + '</div></td>' +
+      '<td>' + esc(meta) + '</td><td>' + esc(reg) + '</td>' +
+      '<td>' + esc(sessTime(it.last_active)) + '</td><td>' + esc(sessTime(it.login_time)) + '</td>' +
+      '<td title="' + esc(sess.map(s => s.session_id).join('\n')) + '">' + sess.length + ' 个</td>' +
+      '<td class="acts">' + (isCur ? '' : '<button class="xs ghost danger" data-sess-device="' + esc(it.device_id) + '" data-sess-name="' + esc(it.device_name || it.device_id) + '">踢掉</button>') + '</td></tr>';
+  }).join('') : '<tr><td colspan="7" class="empty">没有设备</td></tr>';
+}
+$('btnCloseSess').onclick = closeSessions;
+$('btnSessReload').onclick = loadSessions;
+$('sessVeil').addEventListener('click', ev => { if (ev.target === $('sessVeil')) closeSessions(); });
+$('sessBody').addEventListener('click', async ev => {
+  const b = ev.target.closest('button[data-sess-device]');
+  if (!b || !sessUID) return;
+  const name = b.dataset.sessName || b.dataset.sessDevice;
+  if (!confirm('踢掉设备「' + name + '」？该设备上的所有登录会话会立即失效。')) return;
+  b.disabled = true;
+  try {
+    const r = await api('accounts/' + encodeURIComponent(sessUID) + '/sessions/revoke', {
+      method: 'POST', body: JSON.stringify({ device_id: b.dataset.sessDevice })
+    });
+    toast('已踢掉「' + name + '」（吊销 ' + (r.revoked_session_ids || []).length + ' 个会话）', 'ok');
+    await loadSessions();
+  } catch (e) { toast('踢设备失败：' + e.message, 'err'); b.disabled = false; }
+});
+$('btnSessRevokeOthers').onclick = async () => {
+  if (!sessUID || !sessData) return;
+  const cur = sessData.current_device_id || '';
+  const n = (sessData.known_devices || []).filter(x => x.device_id !== cur).length;
+  if (!n) return;
+  if (!confirm('将踢掉除当前设备外的 ' + n + ' 个设备，确认？')) return;
+  const btn = $('btnSessRevokeOthers'); btn.disabled = true;
+  try {
+    const r = await api('accounts/' + encodeURIComponent(sessUID) + '/sessions/revoke_others', { method: 'POST' });
+    toast('已踢 ' + (r.revoked_devices || 0) + ' 个设备，吊销 ' + (r.revoked_sessions || 0) + ' 个会话' +
+      ((r.failed || []).length ? '；失败 ' + r.failed.length + ' 个：' + r.failed.join('；') : ''), 'ok');
+    await loadSessions();
+  } catch (e) { toast('一键踢设备失败：' + e.message, 'err'); btn.disabled = false; }
+};
 
 /* ── 本号任务队列 ───────────────────────────────────────────────── */
 let tqTimer = null;

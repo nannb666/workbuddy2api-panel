@@ -1520,6 +1520,32 @@ socks5://user:pass@host:port"></textarea></label>
   </div>
 </div>
 
+<!-- 设备管理：查看该账号在 WorkBuddy 官方的登录设备，踢掉旧设备 -->
+<div class="veil" id="sessVeil">
+  <div class="dlg" style="width:980px">
+    <header>
+      <h3>设备管理 <span class="hint" id="sessWho"></span></h3>
+      <div class="hint">查看该账号在 WorkBuddy 官方的登录设备/会话，并踢掉非当前设备的旧设备。</div>
+    </header>
+    <div class="body">
+      <div class="state" id="sessState"><span class="dots">加载中</span></div>
+      <div class="tbl-wrap">
+        <table class="acc" id="sessTable" hidden>
+          <thead><tr><th>设备</th><th>类型 / 版本</th><th>IP / 地区</th><th>最近活跃</th><th>登录时间</th><th>会话</th><th class="c-acts"></th></tr></thead>
+          <tbody id="sessBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <footer>
+      <span class="hint" id="sessNote"></span>
+      <span class="grow"></span>
+      <button class="xs" id="btnSessReload">重新查询</button>
+      <button class="xs" id="btnSessRevokeOthers">一键踢其他设备</button>
+      <button class="xs primary" id="btnCloseSess">关闭</button>
+    </footer>
+  </div>
+</div>
+
 <!-- 开学季券码 -->
 <div class="veil" id="vcVeil">
   <div class="dlg">
