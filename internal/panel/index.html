@@ -628,7 +628,34 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .proxy-cell { min-width: 176px; }
 /* 选项文案带协议与已用账号数（固定：德国 http(1)）：11.5px + 176px 宽才能在
    13 列的账号表里把整串显示完整又不把表格撑出横向滚动。 */
-.proxy-sel { max-width: 176px; font-size: 11.5px; }
+/* 账号出口：自定义选择器 + 浮动菜单（按代理池最近探测延迟排序/分级着色）。 */
+.px-pick-btn { width: 100%; max-width: 220px; display: flex; align-items: center; gap: 5px;
+  padding: 3px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2);
+  color: var(--ink); font: inherit; font-size: 11.5px; cursor: pointer; text-align: left; }
+.px-pick-btn:hover { border-color: var(--accent); }
+.px-pick-cur { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.px-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.px-pick-arrow { flex: none; color: var(--ink-3); font-size: 10px; }
+.px-pick-btn .tag { flex: none; font-size: 10px; padding: 1px 6px; }
+.px-menu { position: fixed; z-index: 1200; width: min(360px, calc(100vw - 16px));
+  max-height: min(480px, 70vh); overflow: auto; background: var(--raise); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 6px; }
+.px-menu-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; font-size: 11px; color: var(--ink-3); }
+.px-menu-sep { margin: 4px 8px 3px; padding-top: 5px; border-top: 1px solid var(--line);
+  font-size: 10.5px; color: var(--ink-3); }
+.px-menu-item { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 7px 8px; border: 1px solid transparent; border-radius: 8px;
+  background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.px-menu-item:hover, .px-menu-item:focus-visible { background: var(--surface-2); border-color: var(--line); }
+.px-menu-item.on { border-color: var(--accent); background: var(--accent-soft); }
+.px-menu-main { min-width: 0; flex: 1; }
+.px-menu-name { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.px-menu-sub { display: block; font-size: 10.5px; color: var(--ink-3); margin-top: 1px; }
+.px-menu-item .tag { flex: none; }
+/* 代理池表头的延迟色阶说明：绿 ≤800ms，黄 800–1500ms，红 >1500ms。 */
+.px-lat-legend { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 10.5px; color: var(--ink-3); }
+.px-lat-legend .tag { font-size: 10px; padding: 1px 6px; }
 .nm[data-uid] { cursor: text; }
 .nm[data-uid]:hover { color: var(--accent); }
 .nm-input {
@@ -857,6 +884,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <div class="box">
         <header>
           <h3>代理池</h3>
+          <span class="hint">按延迟低 → 高</span>
+          <span class="px-lat-legend"><span class="tag ok">≤800ms</span><span class="tag warn">800–1500ms</span><span class="tag bad">&gt;1500ms</span></span>
           <span class="grow"></span>
           <span class="note" id="pxNote"></span>
           <button class="xs" id="btnPxCheckAll">全部检测</button>
@@ -1664,6 +1693,9 @@ socks5://user:pass@host:port"></textarea></label>
     </div>
   </div>
 </div>
+
+<!-- 账号出口自定义菜单（JS 按按钮位置 fixed 定位） -->
+<div class="px-menu" id="proxyMenu" hidden></div>
 
 <div id="toasts"></div>
 

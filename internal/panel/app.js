@@ -858,6 +858,39 @@ function proxyBoundCount(proxyID) {
   return n;
 }
 
+// 代理延迟统一口径：0/缺失排最后；绿色 ≤800ms，黄色 800–1500ms，红色 >1500ms。
+function proxyLatencyNum(p) {
+  const n = Number(p && p.latency_ms);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function proxyLatencyTone(ms) {
+  if (!(ms > 0)) return 'mute';
+  return ms <= 800 ? 'ok' : ms <= 1500 ? 'warn' : 'bad';
+}
+function proxyLatencyTag(ms) {
+  if (!(ms > 0)) return '<span class="tag mute">—</span>';
+  return '<span class="tag ' + proxyLatencyTone(ms) + '">' + Math.round(ms) + ' ms</span>';
+}
+function proxyLatencySort(a, b) {
+  const al = proxyLatencyNum(a) || 1e12;
+  const bl = proxyLatencyNum(b) || 1e12;
+  if (al !== bl) return al - bl;
+  return String((a && a.name) || '').localeCompare(String((b && b.name) || ''), 'zh-CN');
+}
+function sortedProxyList() {
+  const s = proxySnapshot();
+  return ((s && s.proxies) || []).slice().sort(proxyLatencySort);
+}
+function proxyStatusWord(p) {
+  if (!p) return '';
+  const blocked = p.blocked_until && (new Date(p.blocked_until).getTime() > Date.now());
+  if (blocked || p.status === 'blocked') return '被屏蔽';
+  if (p.status === 'unhealthy') return '异常';
+  if (p.status === 'pending') return '待检测';
+  if (p.status === 'disabled' || p.enabled === false) return '已停用';
+  return '';
+}
+
 // 固定代理选项文案：固定：德国 http(1)。没有协议就省略协议段，计数 0 也照常显示。
 // withHealth=true（账号池出口下拉）：用代理池最近一次探测的 latency_ms/status，
 // 不发新探测；健康只标延迟，不显示“健康”，异常状态按代理池用词显示（异常/被屏蔽/待检测）。
@@ -884,7 +917,7 @@ function proxyOptionLabel(p, id, withCount, withHealth) {
 // （那里的数字是"多少账号绑了它"，对选默认出口没有参考价值，反而误读）。
 function proxyOptionsHTML(binding, includeAll, withCount, withHealth) {
   const s = proxySnapshot();
-  const proxies = (s && s.proxies) || [];
+  const proxies = ((s && s.proxies) || []).slice().sort(proxyLatencySort);
   const mode = binding ? binding.mode : 'random';
   const id = binding ? binding.proxy_id : '';
   let html = '<option value="random"' + (mode === 'random' ? ' selected' : '') + '>随机</option>' +
@@ -903,15 +936,88 @@ function proxyOptionsHTML(binding, includeAll, withCount, withHealth) {
 }
 function accountProxyHTML(uid, realm) {
   const b = proxyBindingOf(uid);
-  // 固定代理选项常显（不再等 focus 才填充），data-populated 防止 focusin 再重建。
-  return '<select class="proxy-sel" data-proxy-uid="' + esc(uid) + '" data-populated="1" title="账号出口：随机 / 直连 / 固定代理（括号内 = 已用该出口的账号数；延迟/异常来自代理池最近一次探测）">' +
-    proxyOptionsHTML(b, true, true, true) + '</select>';
+  const mode = b ? b.mode : 'random';
+  const s = proxySnapshot();
+  const p = mode === 'fixed' ? ((s && s.proxies) || []).find(x => x.id === b.proxy_id) : null;
+  let cur = '随机';
+  if (mode === 'direct') cur = '直连';
+  else if (mode === 'fixed') {
+    cur = '<span class="px-pick-name">' + esc(p ? (p.name || p.url || b.proxy_id.slice(0, 8)) : '未找到代理') + '</span>' +
+      (p ? proxyLatencyTag(proxyLatencyNum(p)) : '');
+  }
+  return '<button type="button" class="px-pick-btn" data-proxy-uid="' + esc(uid) + '" aria-haspopup="listbox" aria-expanded="false" title="账号出口：点击选择；固定代理按代理池最近一次探测延迟从低到高">' +
+    '<span class="px-pick-cur">' + cur + '</span><span class="px-pick-arrow">▾</span></button>';
 }
-function populateProxySelect(sel) {
-  if (!sel || sel.dataset.populated === '1') return;
-  const b = bindingFromValue(sel.value);
-  sel.innerHTML = proxyOptionsHTML(b, true, true, true);
-  sel.dataset.populated = '1';
+let proxyMenuUID = null, proxyMenuBtn = null, proxyMenuOpenedAt = 0;
+function closeProxyMenu() {
+  const m = $('proxyMenu');
+  if (!m) return;
+  m.hidden = true; m.innerHTML = '';
+  if (proxyMenuBtn) proxyMenuBtn.setAttribute('aria-expanded', 'false');
+  proxyMenuUID = null; proxyMenuBtn = null;
+}
+function openProxyMenu(btn) {
+  if (proxyMenuBtn === btn && !$('proxyMenu').hidden) { closeProxyMenu(); return; }
+  closeProxyMenu();
+  const uid = btn.dataset.proxyUid;
+  if (!uid) return;
+  proxyMenuUID = uid; proxyMenuBtn = btn; proxyMenuOpenedAt = Date.now();
+  const cur = proxyValueOf(proxyBindingOf(uid));
+  const item = (val, name, sub, right) => '<button type="button" class="px-menu-item' + (val === cur ? ' on' : '') +
+    '" data-proxy-val="' + esc(val) + '" role="option" aria-selected="' + (val === cur) + '">' +
+    '<span class="px-menu-main"><span class="px-menu-name">' + name + '</span><span class="px-menu-sub">' + sub + '</span></span>' +
+    right + '</button>';
+  let h = '<div class="px-menu-head"><span>账号出口</span><span>延迟低 → 高</span></div>';
+  h += item('random', '随机', '池内按策略随机分配（默认）', '');
+  h += item('direct', '直连', '直接出网，不走代理', '');
+  h += '<div class="px-menu-sep">固定代理 · 按最近一次探测延迟排序</div>';
+  for (const p of sortedProxyList()) {
+    const lat = proxyLatencyNum(p);
+    const st = proxyStatusWord(p);
+    const sub = [p.protocol || '', '已绑 ' + proxyBoundCount(p.id) + ' 号', st].filter(Boolean).join(' · ');
+    h += item('fixed:' + p.id, esc(p.name || p.url || p.id.slice(0, 8)), esc(sub), proxyLatencyTag(lat));
+  }
+  const m = $('proxyMenu'); m.innerHTML = h; m.hidden = false;
+  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8));
+  let top = r.bottom + 4;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+  m.style.left = left + 'px'; m.style.top = top + 'px';
+  btn.setAttribute('aria-expanded', 'true');
+  const on = m.querySelector('.px-menu-item.on');
+  if (on) m.scrollTop = Math.max(0, on.offsetTop - 8);
+}
+document.addEventListener('pointerdown', ev => {
+  if (proxyMenuUID && !ev.target.closest('#proxyMenu') && !ev.target.closest('.px-pick-btn')) closeProxyMenu();
+});
+window.addEventListener('scroll', ev => {
+  if (!proxyMenuUID || Date.now() - proxyMenuOpenedAt < 250) return;
+  const m = $('proxyMenu');
+  if (m && ev.target && (ev.target === m || (ev.target.nodeType === 1 && m.contains(ev.target)))) return;
+  closeProxyMenu();
+}, true);
+window.addEventListener('resize', () => { if (proxyMenuUID) closeProxyMenu(); });
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && proxyMenuUID) closeProxyMenu(); });
+$('proxyMenu').addEventListener('click', ev => {
+  const it = ev.target.closest('.px-menu-item[data-proxy-val]');
+  if (!it || !proxyMenuUID) return;
+  const uid = proxyMenuUID, value = it.dataset.proxyVal;
+  closeProxyMenu();
+  saveAccountProxyValue(uid, value);
+});
+async function saveAccountProxyValue(uid, value) {
+  const b = bindingFromValue(value);
+  try {
+    await api('accounts/' + encodeURIComponent(uid) + '/proxy', { method: 'PUT', body: JSON.stringify(b) });
+    const s = proxySnapshot();
+    if (s) {
+      s.bindings = s.bindings || {};
+      if (b.mode === 'random') delete s.bindings[uid]; else s.bindings[uid] = b;
+    }
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (overviewData) renderAccounts(overviewData.accounts || []);
+    toast('账号出口已更新', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
 }
 async function saveProxyBinding(sel) {
   const b = bindingFromValue(sel.value);
@@ -974,7 +1080,7 @@ function renderProxies() {
   $('pxGlobalNote').textContent = g.enabled
     ? (gst + (g.latency_ms ? ' · ' + g.latency_ms + ' ms' : '') + (g.last_error ? ' · ' + g.last_error : '') + (g.password_set ? ' · 密码已设置' : ''))
     : (g.url ? '已配置但未启用' : '');
-  const list = d.proxies || [];
+  const list = (d.proxies || []).slice().sort(proxyLatencySort);
   const counts = { healthy: 0, bad: 0, pending: 0, disabled: 0 };
   for (const p of list) {
     if (p.status === 'healthy') counts.healthy++;
@@ -995,7 +1101,7 @@ function renderProxies() {
       '<td><div class="nm">' + esc(p.name || p.url) + '</div><div class="id">' + esc(p.protocol || '') + '</div></td>' +
       '<td><div class="id">' + esc(p.url) + '</div>' + (p.password_set ? '<div class="hint" style="font-size:11px">密码已设置</div>' : '') + '</td>' +
       '<td>' + proxyStatusTag(p) + '</td>' +
-      '<td class="num">' + (p.latency_ms ? p.latency_ms + ' ms' : '—') + '</td>' +
+      '<td class="num">' + proxyLatencyTag(proxyLatencyNum(p)) + '</td>' +
       '<td class="num" style="color:var(--ink-3)">' + (p.checked_at && p.checked_at !== '0001-01-01T00:00:00Z' ? ago(p.checked_at) : '—') + '</td>' +
       '<td class="num" style="color:var(--ink-3)">' + (p.last_used_at && p.last_used_at !== '0001-01-01T00:00:00Z' ? ago(p.last_used_at) : '—') + '</td>' +
       '<td>' + (p.last_error ? '<div class="note">' + esc(p.last_error) + '</div>' : '—') + '</td>' +
@@ -1167,17 +1273,7 @@ $('pxEditTest').onclick = async () => {
   catch (e) { $('pxEditNote').textContent = e.message; }
 };
 
-/* 账号表：出口下拉 + 内联改名 */
-$('accBody').addEventListener('focusin', ev => {
-  const sel = ev.target.closest('select[data-proxy-uid]');
-  if (sel) populateProxySelect(sel);
-  const rsel = ev.target.closest('select[data-proxy-realm]');
-  if (rsel) rsel.dataset.populated = '1';
-});
-$('accBody').addEventListener('change', async ev => {
-  const sel = ev.target.closest('select[data-proxy-uid]');
-  if (sel) await saveProxyBinding(sel);
-});
+/* 账号表：内联改名 */
 $('pxRealmCn').addEventListener('change', saveProxyBinding);
 $('pxRealmGlobal').addEventListener('change', saveProxyBinding);
 
@@ -1285,6 +1381,8 @@ function startAccountRename(uid, name, el) {
   input.select();
 }
 $('accBody').addEventListener('click', ev => {
+  const pxb = ev.target.closest('.px-pick-btn');
+  if (pxb) { openProxyMenu(pxb); return; }
   const nm = ev.target.closest('.nm[data-uid]');
   if (nm && !ev.target.closest('input')) {
     startAccountRename(nm.dataset.uid, nm.dataset.name || '', nm);
