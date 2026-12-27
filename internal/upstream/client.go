@@ -858,11 +858,16 @@ type Client struct {
 
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token；支持单文件或按号目录，5 秒热读缓存）。
 	DeviceTokenFile string
+	// DeviceTokenSDKDir 官方 turing-sdk 目录（挂载进容器）；非空时启动内置供给器定时生成令牌。
+	DeviceTokenSDKDir string
+	// DeviceTokenNode 运行 SDK 的 node/WorkBuddy-app.exe 路径；空则用 PATH 的 node。
+	DeviceTokenNode string
 
 	// deviceTokenMu 保护内存推送的设备令牌（全局 + 按账号）。令牌只在内存，不落盘。
 	deviceTokenMu         sync.RWMutex
 	deviceTokenPushGlobal deviceTokenPushEntry
 	deviceTokenPushByUID  map[string]deviceTokenPushEntry
+	deviceTokenFeeder     deviceTokenFeeder
 
 	ChatBaseCN    string
 	BillingBaseCN string

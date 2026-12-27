@@ -69,6 +69,8 @@
     "client_name": "",
     "device_token": "",
     "device_token_file": "",
+    "device_token_sdk_dir": "",
+    "device_token_node": "",
     "passthrough_ip": false,
     "restriction_hold_seconds": 1800,
     "restriction_continue": false

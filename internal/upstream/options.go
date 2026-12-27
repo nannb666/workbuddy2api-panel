@@ -8,20 +8,22 @@ import (
 // Options 出站请求的运行时配置快照（面板保存后可整体热替换）。
 // 字段语义与 Client 上的同名字段一致；Options 是请求路径的唯一读取源。
 type Options struct {
-	UserAgent      string
-	ClientVersion  string
-	CliVersion     string
-	ClientName     string
-	DeviceToken    string
-	DeviceTokenFile string
-	PassthroughIP  bool
+	UserAgent         string
+	ClientVersion     string
+	CliVersion        string
+	ClientName        string
+	DeviceToken       string
+	DeviceTokenFile   string
+	DeviceTokenSDKDir string
+	DeviceTokenNode   string
+	PassthroughIP     bool
 
-	ChatBaseCN       string
-	BillingBaseCN    string
-	WebBaseCN        string
-	ChatBaseGlobal   string
+	ChatBaseCN        string
+	BillingBaseCN     string
+	WebBaseCN         string
+	ChatBaseGlobal    string
 	BillingBaseGlobal string
-	GlobalEnabled    bool
+	GlobalEnabled     bool
 
 	HeaderTimeout time.Duration
 	IdleTimeout   time.Duration
@@ -44,6 +46,8 @@ func (c *Client) Options() Options {
 		ClientName:        c.ClientName,
 		DeviceToken:       c.DeviceToken,
 		DeviceTokenFile:   c.DeviceTokenFile,
+		DeviceTokenSDKDir: c.DeviceTokenSDKDir,
+		DeviceTokenNode:   c.DeviceTokenNode,
 		PassthroughIP:     c.PassthroughIP,
 		ChatBaseCN:        c.ChatBaseCN,
 		BillingBaseCN:     c.BillingBaseCN,

@@ -26,6 +26,9 @@ func deviceTokenStatusMap(st upstream.DeviceTokenStatus) map[string]any {
 	if st.ExpiresAt != "" {
 		m["expires_at"] = st.ExpiresAt
 	}
+	if st.Auto != nil {
+		m["auto"] = st.Auto
+	}
 	return m
 }
 

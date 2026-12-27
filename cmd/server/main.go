@@ -209,6 +209,8 @@ func main() {
 	up.ClientName = cfg.Upstream.ClientName
 	up.DeviceToken = cfg.Upstream.DeviceToken
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
+	up.DeviceTokenSDKDir = cfg.Upstream.DeviceTokenSDKDir
+	up.DeviceTokenNode = cfg.Upstream.DeviceTokenNode
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	// global realm 路由（config global 段）：上游侧开关（第一道闸）+ base 覆盖；
 	// auth 侧开关（auth.SetGlobalEnabled）是第二道闸，两者同 config global.enabled。
@@ -464,6 +466,7 @@ func main() {
 	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
 	sch.StartSessionPresence(ctx, stateSibling(cfg.StateFile, "session-presence"))
+	go up.RunDeviceTokenFeeder(ctx)
 
 	// 启动即预热模型积分倍率表：倍率只在 FetchModels/FetchGlobalModelInfos 成功时
 	// 填充（两者均懒触发），重启后到首次 /v1/models 或面板模型页被访问之前，
@@ -718,6 +721,8 @@ func upstreamOptionsFrom(cur upstream.Options, cfg *Config) upstream.Options {
 	o.ClientName = cfg.Upstream.ClientName
 	o.DeviceToken = cfg.Upstream.DeviceToken
 	o.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
+	o.DeviceTokenSDKDir = cfg.Upstream.DeviceTokenSDKDir
+	o.DeviceTokenNode = cfg.Upstream.DeviceTokenNode
 	o.PassthroughIP = cfg.Upstream.PassthroughIP
 	o.GlobalEnabled = cfg.Global.Enabled
 	if cfg.CN.ChatBase != "" {

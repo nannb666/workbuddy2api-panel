@@ -33,14 +33,15 @@ const (
 
 // DeviceTokenStatus 是面板展示用的脱敏设备令牌状态（绝不返回令牌原文）。
 type DeviceTokenStatus struct {
-	Mode        string `json:"mode"` // push_account / file_account / push_global / auth / config / file_global / none
-	Source      string `json:"source,omitempty"`
-	Ready       bool   `json:"ready"`
-	Stale       bool   `json:"stale"`
-	TokenPrefix string `json:"token_prefix,omitempty"`
-	TokenLen    int    `json:"token_len,omitempty"`
-	UpdatedAt   string `json:"updated_at,omitempty"`
-	ExpiresAt   string `json:"expires_at,omitempty"`
+	Mode        string                 `json:"mode"` // push_account / file_account / push_global / auth / config / file_global / none
+	Source      string                 `json:"source,omitempty"`
+	Ready       bool                   `json:"ready"`
+	Stale       bool                   `json:"stale"`
+	TokenPrefix string                 `json:"token_prefix,omitempty"`
+	TokenLen    int                    `json:"token_len,omitempty"`
+	UpdatedAt   string                 `json:"updated_at,omitempty"`
+	ExpiresAt   string                 `json:"expires_at,omitempty"`
+	Auto        *DeviceTokenAutoStatus `json:"auto,omitempty"`
 }
 
 type deviceTokenPushEntry struct {
@@ -227,10 +228,14 @@ func (c *Client) AccountDeviceTokenStatus(a *auth.Auth) DeviceTokenStatus {
 
 func (c *Client) deviceTokenStatusFor(a *auth.Auth) DeviceTokenStatus {
 	r := c.resolvedDeviceTokenFor(a)
+	st := DeviceTokenStatus{Mode: "none", Auto: c.deviceTokenAutoStatus()}
 	if r.token == "" {
-		return DeviceTokenStatus{Mode: "none"}
+		return st
 	}
-	st := DeviceTokenStatus{Mode: r.mode, Ready: true, TokenLen: len(r.token), TokenPrefix: deviceTokenPrefix(r.token)}
+	st.Mode = r.mode
+	st.Ready = true
+	st.TokenLen = len(r.token)
+	st.TokenPrefix = deviceTokenPrefix(r.token)
 	switch r.mode {
 	case "push_account", "push_global":
 		st.Source = "push"

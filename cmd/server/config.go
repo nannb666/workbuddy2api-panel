@@ -201,8 +201,13 @@ type Config struct {
 		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底；空 = 不注入。
 		// 每号 auth 文件的 device_token 键优先于本项。
 		DeviceToken string `json:"device_token"`
-		// DeviceTokenFile device token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+		// DeviceTokenFile device token 文件/按号目录路径兜底（5 秒热读缓存）。
 		DeviceTokenFile string `json:"device_token_file"`
+		// DeviceTokenSDKDir 官方 WorkBuddy desktop 的 turing-sdk 目录（宿主机挂载进容器，不打包进镜像）。
+		// 非空时后台每 4 分钟自动调用 SDK 生成 token（4 分钟刷新，失败 1 分钟重试）。
+		DeviceTokenSDKDir string `json:"device_token_sdk_dir"`
+		// DeviceTokenNode 运行 SDK 的可执行文件（Windows 的 node.exe / WorkBuddy-app.exe；空=PATH node）。
+		DeviceTokenNode string `json:"device_token_node"`
 		// BlockedDumpDir 内容拦截最终 400 时的出站 body 落盘目录（空 = 不落盘，含 prompt 原文）。
 		BlockedDumpDir string `json:"blocked_dump_dir,omitempty"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
@@ -545,6 +550,12 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE"); v != "" {
 		c.Upstream.DeviceTokenFile = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_SDK_DIR"); v != "" {
+		c.Upstream.DeviceTokenSDKDir = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_NODE"); v != "" {
+		c.Upstream.DeviceTokenNode = v
 	}
 	if v := os.Getenv("WB2A_PASSTHROUGH_IP"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
