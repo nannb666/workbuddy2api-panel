@@ -856,8 +856,13 @@ type Client struct {
 	// 解析优先级：auth.Auth.DeviceToken > DeviceToken（config）> DeviceTokenFile（文件）。
 	DeviceToken string
 
-	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
+	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token；支持单文件或按号目录，5 秒热读缓存）。
 	DeviceTokenFile string
+
+	// deviceTokenMu 保护内存推送的设备令牌（全局 + 按账号）。令牌只在内存，不落盘。
+	deviceTokenMu         sync.RWMutex
+	deviceTokenPushGlobal deviceTokenPushEntry
+	deviceTokenPushByUID  map[string]deviceTokenPushEntry
 
 	ChatBaseCN    string
 	BillingBaseCN string

@@ -12,10 +12,12 @@ import (
 )
 
 type Pool struct {
-	mu      sync.RWMutex
-	byUID   map[string]*entry
-	stateFp string
-	dirty   atomic.Bool // 内存有变更待落盘
+	mu    sync.RWMutex
+	byUID map[string]*entry
+	// sessionStatuses 最近一次会话状态探测结果（运行态、不落盘；由 p.mu 保护）。
+	sessionStatuses map[string]SessionStatusInfo
+	stateFp         string
+	dirty           atomic.Bool // 内存有变更待落盘
 	// store 池状态快照镜像（redisstore.Store）；nil = 无需镜像（未配置 Redis / Noop 之外也可能 nil）。
 	// SaveState/LoadState 经它接线，与本地 state.json 并存作启动恢复备份。
 	store StoreSnapshotter

@@ -7,9 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -104,9 +102,8 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例用独立缓存：device token 文件缓存 5 分钟，case 间会串扰。
-			save := resetDeviceTokenFileCache(fp)
-			defer save()
+			// 每个用例清空文件缓存：device token 文件缓存 5 秒，case 间会串扰。
+			clearDeviceTokenFileCache()
 			a := &auth.Auth{AccessToken: "at", UID: "u1", DeviceToken: tc.auth}
 			var got string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,44 +134,17 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 1KB 时忽略不注入。
+// TestDeviceTokenFileTooLarge 文件超过 64KiB 时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
-	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+	if err := os.WriteFile(fp, []byte(strings.Repeat("x", deviceTokenFileMaxLen+1)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	save := resetDeviceTokenFileCache(fp)
-	defer save()
+	clearDeviceTokenFileCache()
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	c := &Client{DeviceTokenFile: fp}
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		t.Errorf("resolveDeviceToken() = %q want empty (file too large)", tok)
-	}
-}
-
-// resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
-func resetDeviceTokenFileCache(path string) (restore func()) {
-	dtFileCache.mu.Lock()
-	origPath := dtFileCache.path
-	origTok := dtFileCache.token
-	origRead := dtFileCache.readAt
-	origErr := dtFileCache.lastErr
-	dtFileCache.path = path
-	dtFileCache.token = ""
-	dtFileCache.readAt = time.Time{}
-	dtFileCache.lastErr = nil
-	dtFileCache.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			dtFileCache.mu.Lock()
-			dtFileCache.path = origPath
-			dtFileCache.token = origTok
-			dtFileCache.readAt = origRead
-			dtFileCache.lastErr = origErr
-			dtFileCache.mu.Unlock()
-		})
 	}
 }

@@ -2072,6 +2072,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
+		h.startSessionStatusProbe(uid)
 	case upstream.ErrUnauthorized:
 		// 401 不直接判死：官方客户端业务 API 401 后先 refreshSession 重试一次。
 		// 用 refresh 求证：成功 = 会话仍活（换新 token 后继续用，只换号不罚）；
@@ -2089,6 +2090,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 			}
 		}
 		h.cfg.Pool.Disable(uid, "401 unauthorized (re-login required)")
+		h.startSessionStatusProbe(uid)
 	case upstream.ErrNotFound:
 		// 404 短冷却（软冷却），防雪崩。固定 notFoundCooldown，不随 soft_rate 退避：
 		// 偶发路径缺失不是限流信号，不该按限流惩罚升级。
@@ -2264,4 +2266,29 @@ func (h *Handler) hintOf(kind upstream.ErrKind, body, bareModel string, hasImage
 		msg = uerr.Msg
 	}
 	return upstream.GatewayHint(kind, msg, h.hintContext(bareModel, hasImage))
+}
+
+// startSessionStatusProbe 在 12153 / 401 禁用后异步做只读 sessions/status 探测，
+// 把服务端确认的会话吊销原因写入 pool 供面板“会话生命周期”显示；不阻塞换号。
+func (h *Handler) startSessionStatusProbe(uid string) {
+	if h == nil || h.cfg.Pool == nil || h.cfg.Upstream == nil {
+		return
+	}
+	a := h.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, err := h.cfg.Upstream.CheckSessionStatus(ctx, a)
+		if err != nil {
+			log.Printf("[session] status probe %s: %v", uid, err)
+			return
+		}
+		h.cfg.Pool.RecordSessionStatus(uid, pool.SessionStatusInfo{
+			Revoked: res.Revoked, Reason: res.Reason, Title: res.Title, Content: res.Content,
+			RevokedAt: res.RevokedAt, CheckedAt: time.Now().UTC(), HTTPStatus: res.HTTPStatus,
+		})
+	}()
 }

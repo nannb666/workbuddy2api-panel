@@ -65,6 +65,7 @@ func (c *Client) authSessionsHeaders(req *http.Request, a *auth.Auth) {
 	if ua := c.userAgent(a); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
+	c.injectDeviceToken(req, a)
 }
 
 // authSessionsJSON 发请求并返回原始 body。该接口不与 apiEnvelope 同形，不能走 doJSON。

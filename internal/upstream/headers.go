@@ -131,23 +131,8 @@ func (c *Client) billingUA() string {
 	return "WorkBuddy/" + c.clientVersion()
 }
 
-// resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
-// 优先级：auth.Auth.DeviceToken（每号）> Client.DeviceToken（config 全局）> 文件兜底。
-// 三者皆空/读失败则返回空串（调用方不注入该头，优雅降级）。
-func (c *Client) resolveDeviceToken(a *auth.Auth) string {
-	if a != nil && a.DeviceToken != "" {
-		return a.DeviceToken
-	}
-	if c != nil && c.Options().DeviceToken != "" {
-		return c.Options().DeviceToken
-	}
-	if c != nil && c.Options().DeviceTokenFile != "" {
-		return readDeviceTokenFile(c.Options().DeviceTokenFile)
-	}
-	return ""
-}
-
 // injectDeviceToken 在 req 注入 X-Device-Token 头（仅当取到非空 token）。
+// 令牌解析见 device_token.go：按号推送 > 按号目录 > 全局推送 > auth > config > 单文件。
 func (c *Client) injectDeviceToken(req *http.Request, a *auth.Auth) {
 	if tok := c.resolveDeviceToken(a); tok != "" {
 		req.Header.Set("X-Device-Token", tok)
@@ -248,6 +233,8 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	c.injectAccountStableHeaders(req, a)
 	// 5.11+ 桌面端身份头（X-Client-*）：所有第一方请求都带。
 	c.injectClientIdentityHeaders(req, a)
+	// 设备风控头：补进全量公共头族，覆盖普通 API / 登录后的 refresh / presence / 模型目录等。
+	c.injectDeviceToken(req, a)
 }
 
 // acceptLanguageFor 按账号 realm 返回 Accept-Language：global → en-US，cn → zh-CN。

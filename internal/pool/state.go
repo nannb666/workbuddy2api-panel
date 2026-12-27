@@ -790,6 +790,10 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		BreakerFails:         e.fails,
 		BreakerUntil:         e.breakerUntil,
 	}
+	if ss, ok := p.sessionStatuses[uid]; ok {
+		cp := ss
+		st.SessionStatus = &cp
+	}
 	// reason 仅在冷却/禁用中透出（issue #171）：软冷却按 until 到期恢复，
 	// 但 until/coolKind/reason 字段按设计不主动清理（NoteSuccess 注释：
 	// 「不碰 until/coolKind，那些是即时冷却，各自到期」）。无条件透出会让

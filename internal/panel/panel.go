@@ -211,10 +211,11 @@ const loginTTL = 15 * time.Minute
 
 // loginSession 进行中的 OAuth 会话：创建时刻 + realm（cn/global，用于落盘与端点切换）。
 type loginSession struct {
-	created    time.Time
-	realm      string // "cn" / "global"，缺省 cn
-	DeviceID   string // 本次 /auth/state 用的候选设备 ID（登录成功绑定到 uid）
-	DeviceName string
+	created     time.Time
+	realm       string // "cn" / "global"，缺省 cn
+	DeviceID    string // 本次 /auth/state 用的候选设备 ID（登录成功绑定到 uid）
+	DeviceName  string
+	DeviceToken string // 本次登录发起时解析到的外部 X-Device-Token（三次登录请求共用）
 }
 
 // New 构建面板。
@@ -301,6 +302,14 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/nickname", p.withAuth(p.accountNickname))
 	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/concurrency", p.withAuth(p.accountConcurrency))
 	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/priority", p.withAuth(p.accountPriority))
+	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/session_status", p.withAuth(p.accountSessionStatus))
+	p.mux.HandleFunc("GET /panel/api/device_token", p.withAuth(p.deviceTokenStatus))
+	p.mux.HandleFunc("PUT /panel/api/device_token", p.withAuth(p.deviceTokenSet))
+	p.mux.HandleFunc("DELETE /panel/api/device_token", p.withAuth(p.deviceTokenClear))
+	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.withAuth(p.deviceTokenRefresh))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenStatus))
+	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenSet))
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenClear))
 	p.mux.HandleFunc("GET /panel/api/tasks/jobs", p.withAuth(p.taskJobsHandler))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/tasks/job", p.withAuth(p.taskJobStatus))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/tasks/job", p.withAuth(p.startTaskJob))

@@ -575,6 +575,14 @@ function renderAccounts(list) {
       tag = '<span class="tag warn">零积分 · 仅免费模型</span>';
     } else tag = '<span class="tag ok">可用</span>';
     const note = s.reason ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' + esc(s.reason) + '</div>' : '';
+    const ss = s.session_status;
+    let sessNote = '';
+    if (ss && ss.revoked) {
+      const sst = [ss.reason, ss.title, ss.content].filter(Boolean).join(' · ');
+      sessNote = '<div class="hint" style="font-size:11.5px;color:var(--bad);margin-top:3px" title="' + esc(sst) + '">会话已吊销' + (ss.reason ? ' · ' + esc(ss.reason) : '') + '</div>';
+    } else if (ss) {
+      sessNote = '<div class="hint" style="font-size:11px;color:var(--ink-3);margin-top:3px">会话状态正常</div>';
+    }
     const rateLimits = rateLimitRowsHtml(s.rate_limited_models, Date.now());
     const short = s.uid.length > 16 ? s.uid.slice(0, 16) + '…' : s.uid;
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
@@ -618,7 +626,7 @@ function renderAccounts(list) {
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm" data-uid="' + esc(s.uid) + '" data-name="' + esc(s.nickname || '') + '" title="点击修改账号名（写回 auth 文件）">' + remarkName(s.uid, s.nickname ? esc(s.nickname) : '<span style="color:var(--ink-3)">未命名</span>') + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + (s.enterprise ? ' <span class="realm-tag">企业版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
       '<td class="proxy-cell">' + accountProxyHTML(s.uid, s.realm) + '</td>' +
-      '<td>' + tag + note + rateLimits + '</td>' +
+      '<td>' + tag + note + rateLimits + sessNote + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
       '<td class="num ratio-cell" title="' + esc(ratioTip) + '">' + ratioText + '</td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
@@ -642,6 +650,7 @@ function renderAccounts(list) {
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
         '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
         '<button class="xs ghost" data-a="sessions" data-u="' + esc(s.uid) + '" title="设备管理：查看登录设备，可踢掉非当前设备的旧设备">设备管理</button>' +
+        '<button class="xs ghost" data-a="sessionstatus" data-u="' + esc(s.uid) + '" title="探测会话吊销状态（GET /v2/plugin/auth/sessions/status）">会话状态</button>' +
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
@@ -1434,6 +1443,10 @@ $('accBody').addEventListener('click', async ev => {
       openTasks(u);
     } else if (a === 'sessions') {
       openSessions(u);
+    } else if (a === 'sessionstatus') {
+      const r = await api('accounts/' + encodeURIComponent(u) + '/session_status', { method: 'POST' });
+      if (r.revoked) toast('会话已吊销' + (r.reason ? '：' + r.reason : ''), 'err');
+      else toast('会话状态正常', 'ok');
     } else if (a === 'remove') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/remove', { method: 'POST' });
       toast(r.file_error ? '已移除（凭证文件删除失败：' + r.file_error + '）' : '已移除', 'ok');

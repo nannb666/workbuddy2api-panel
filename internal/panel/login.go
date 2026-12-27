@@ -135,6 +135,13 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 	for k, v := range loginDeviceHeaders(dev) {
 		hdr[k] = v
 	}
+	deviceToken := ""
+	if p.cfg.Upstream != nil {
+		deviceToken = p.cfg.Upstream.LoginDeviceToken()
+		if deviceToken != "" {
+			hdr["X-Device-Token"] = deviceToken
+		}
+	}
 	data, status, err := doJSON(http.MethodPost, epState, "", bytes.NewReader([]byte("{}")), hdr)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("auth state (upstream %d): %v", status, err))
@@ -156,7 +163,7 @@ func (p *Panel) loginStart(w http.ResponseWriter, r *http.Request) {
 			delete(p.logins, s)
 		}
 	}
-	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, DeviceID: dev.DeviceID, DeviceName: dev.DeviceName}
+	p.logins[st.State] = loginSession{created: time.Now(), realm: realm, DeviceID: dev.DeviceID, DeviceName: dev.DeviceName, DeviceToken: deviceToken}
 	p.loginMu.Unlock()
 	log.Printf("panel: 发起 OAuth 添加账号 realm=%s（state=%s...）", realm, st.State[:min(8, len(st.State))])
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": st.AuthURL, "state": st.State, "realm": realm})
@@ -180,7 +187,13 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	_, epToken, epAcct, _ := site.Endpoints()
 
 	// auth/token 是权威登录状态端点：pending 时业务 code 非 0（"login ing"）。
-	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, site.HeadersForToken())
+	tokHdr := site.HeadersForToken()
+	acctHdr := site.HeadersForAccount("")
+	if sess.DeviceToken != "" {
+		tokHdr["X-Device-Token"] = sess.DeviceToken
+		acctHdr["X-Device-Token"] = sess.DeviceToken
+	}
+	tokRaw, _, err := doJSON(http.MethodGet, epToken+state, "", nil, tokHdr)
 	if err != nil {
 		// pending / 未完成：面板前端继续轮询。
 		writeJSON(w, http.StatusOK, map[string]any{"done": false, "message": err.Error()})
@@ -203,7 +216,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		EnterpriseID string `json:"enterpriseId"`
 		Nickname     string `json:"nickname"`
 	}
-	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, "", nil, site.HeadersForAccount(tok.AccessToken)); err == nil {
+	if acctRaw, _, err := doJSON(http.MethodGet, epAcct+state, tok.AccessToken, nil, acctHdr); err == nil {
 		_ = json.Unmarshal(acctRaw, &acct)
 	}
 	if acct.UID == "" {
@@ -231,6 +244,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		UID:          acct.UID,
 		EnterpriseID: acct.EnterpriseID,
 		Nickname:     acct.Nickname,
+		DeviceToken:  sess.DeviceToken,
 		FilePath:     filepath.Join(p.AuthDir(), fmt.Sprintf("workbuddy-%s.json", acct.UID)),
 	}
 	// global 登录：落盘 auth.realm=global（Realm() 按此判域；不写则依赖 domain 后缀回落）。

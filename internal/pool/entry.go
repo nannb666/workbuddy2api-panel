@@ -85,12 +85,12 @@ type Status struct {
 	CreditsExpiryBuckets []ExpiryBucket `json:"credits_expiry_buckets,omitempty"`
 	Cooling              bool           `json:"cooling"`
 	// NoCredit 已观测余额为 0 且未禁用：选号只放行促销免费模型，面板标「零积分·仅免费模型」。
-	NoCredit bool `json:"no_credit,omitempty"`
-	CoolKind             string         `json:"cool_kind,omitempty"`
-	CoolRemaining        int64          `json:"cool_remaining_sec,omitempty"`
-	Until                time.Time      `json:"until,omitempty"`
-	Reason               string         `json:"reason,omitempty"`
-	SoftStreak           int            `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
+	NoCredit      bool      `json:"no_credit,omitempty"`
+	CoolKind      string    `json:"cool_kind,omitempty"`
+	CoolRemaining int64     `json:"cool_remaining_sec,omitempty"`
+	Until         time.Time `json:"until,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	SoftStreak    int       `json:"soft_streak,omitempty"` // 连续软冷却次数（指数退避指数，见 entry.softStreak）
 	// RateLimitedModels 当前仍在限额的模型列表（issue #36 限额台账）。
 	// 仅「带解析时间 6004」触发的模型级独立冷却（modelCooldowns 未到期条目）时非空，
 	// 每模型一行；运维据此看到"账号 A 的模型 X 还在限额中，预计 Z 时间恢复"。到期即消失（零回归）。
@@ -136,6 +136,8 @@ type Status struct {
 	Priority     int       `json:"priority"`
 	BreakerFails int       `json:"breaker_fails"`
 	BreakerUntil time.Time `json:"breaker_until,omitempty"`
+	// SessionStatus 最近一次 /v2/plugin/auth/sessions/status 只读探测结果（可为空）。
+	SessionStatus *SessionStatusInfo `json:"session_status,omitempty"`
 }
 
 // ModelCostStatus 单个 (账号, 模型) 的成本台账行（P1-anti-monopoly 可观测性）。
