@@ -2222,8 +2222,6 @@ const CFG_MAP = {
   request_archive_context: ['logging', 'request_archive_context'],
   restriction_continue: ['upstream', 'restriction_continue'],
   xhx_enabled: ['xiaohuanxiong', 'enabled'],
-  xhx_model_prefix: ['xiaohuanxiong', 'model_prefix'],
-  xhx_include_hidden: ['xiaohuanxiong', 'include_upstream_hidden'],
   xhx_default_model: ['xiaohuanxiong', 'default_model'],
   xhx_llm_base: ['xiaohuanxiong', 'upstream', 'llm_base'],
   xhx_auth_base: ['xiaohuanxiong', 'upstream', 'auth_base'],
@@ -4854,9 +4852,13 @@ function renderXhxAccounts(allList) {
     const req = tu.request_count || 0;
     const totalTok = formatTokenCount(tu.total_tokens || 0);
     const totalTokUnit = totalTok === '—' ? '' : '<em>tok</em>';
+    const latency = formatLatency(tu.last_latency_ms);
+    const rate = formatRate(tu.last_tokens_per_second);
+    const usageTitle = '最近一次：' + req + ' 次 / ' + totalTok + ' / 延迟 ' + latency + ' / ' + rate;
     const ratio = Math.round(accCreditRatio(s) * 100);
     const ratioText = s.credits_total > 0 ? ratio + '%' : '—';
     return '<tr class="' + (s.disabled ? 'off' : '') + '" title="uid: ' + esc(s.uid) + '">' +
+      '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm">' + nick + '</div><div class="id">' + esc(s.uid) + '</div></td>' +
       '<td>' + tag + (s.reason ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' + esc(s.reason) + '</div>' : '') + '</td>' +
       '<td class="cred"><div class="n">' + (s.credits == null ? '—' : esc(s.credits)) + (s.credits_total > 0 ? '<span class="of">/' + esc(s.credits_total) + '</span>' : '') + '</div><div class="bar"><i style="width:' + Math.min(100, Math.max(0, ratio)) + '%"></i></div></td>' +
@@ -4864,9 +4866,15 @@ function renderXhxAccounts(allList) {
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       '<td class="num pri" data-xedit="priority" data-uid="' + esc(s.uid) + '" title="点击修改优先级">' + (s.priority || 0) + '</td>' +
       '<td class="num conc" data-xedit="concurrency" data-uid="' + esc(s.uid) + '" data-limit="' + (s.concurrency_limit || 0) + '" data-override="' + (s.concurrency_override || 0) + '" title="点击修改并发（当前/上限；0 = 按默认）">' + (s.concurrency || 0) + ' / ' + (s.concurrency_limit || 0) + '</td>' +
-      '<td class="num">' + req + '</td>' +
-      '<td class="num usage-cell">' + totalTok + totalTokUnit + '</td>' +
-      '<td class="num">' + ago(s.last_success) + '</td>' +
+      '<td class="num usage-cell requests-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+        '<span class="usage-item usage-count"><b>' + req + '</b><em>次</em></span>' +
+        '<span class="usage-item usage-latency"><b>' + latency + '</b></span>' +
+      '</span></td>' +
+      '<td class="num usage-cell tokens-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
+        '<span class="usage-item usage-total"><b>' + totalTok + '</b>' + totalTokUnit + '</span>' +
+        '<span class="usage-item usage-rate"><b>' + rate + '</b></span>' +
+      '</span></td>' +
+      '<td class="num" style="color:var(--ink-3)">' + ago(s.last_success) + '</td>' +
       '<td class="acts">' +
         '<button class="xs ghost" data-xact="checkin" data-uid="' + esc(s.uid) + '">签到</button>' +
         '<button class="xs ghost" data-xact="balance" data-uid="' + esc(s.uid) + '">余额</button>' +

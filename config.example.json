@@ -135,8 +135,6 @@
     "auth_dir": "./auths/xhx",
     "state_file": "./data/xhx-state.json",
     "default_model": "",
-    "model_prefix": "xhx:",
-    "include_upstream_hidden": true,
     "upstream": {
       "llm_base": "",
       "auth_base": "",

@@ -72,7 +72,7 @@ func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
 		DefaultModel:          x.DefaultModel,
 		PromptMode:            cfg.Prompt.Mode,
 		PromptText:            cfg.PromptText,
-		IncludeUpstreamHidden: x.IncludeHidden,
+		IncludeUpstreamHidden: true,
 		Session:               sess,
 		Usage:                 rec,
 		RequestLog:            rlog,
@@ -121,9 +121,9 @@ func xhxLimitsOf(cfg *Config) xhxpool.Limits {
 
 func applyXHXUpstream(up *xhxupstream.Client, cfg *Config) {
 	up.SetTimeouts(
-		time.Duration(cfg.Upstream.TimeoutSeconds)*time.Second,
-		time.Duration(cfg.Upstream.HeaderTimeoutSeconds)*time.Second,
-		time.Duration(cfg.Upstream.IdleTimeoutSeconds)*time.Second,
+		time.Duration(cfg.Xiaohuanxiong.Upstream.TimeoutSeconds)*time.Second,
+		time.Duration(cfg.Xiaohuanxiong.Upstream.HeaderTimeoutSeconds)*time.Second,
+		time.Duration(cfg.Xiaohuanxiong.Upstream.IdleTimeoutSeconds)*time.Second,
 	)
 	up.SetIdentity("", cfg.Xiaohuanxiong.Upstream.ClientVersion)
 	up.SetChatSendDeviceID(cfg.Xiaohuanxiong.Device.ChatSendDeviceID)

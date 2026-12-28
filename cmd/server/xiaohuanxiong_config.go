@@ -12,10 +12,8 @@ type XiaohuanxiongConfig struct {
 	Enabled bool   `json:"enabled"`
 	AuthDir string `json:"auth_dir"` // 默认 ./auths/xhx，不能与 WorkBuddy auth_dir 相同
 	// StateFile 小浣熊池状态（与 WorkBuddy state.json 分开）。
-	StateFile     string `json:"state_file"`
-	DefaultModel  string `json:"default_model"`
-	ModelPrefix   string `json:"model_prefix"` // /v1/models 里的小浣熊模型前缀，默认 xhx:
-	IncludeHidden bool   `json:"include_upstream_hidden"`
+	StateFile    string `json:"state_file"`
+	DefaultModel string `json:"default_model"`
 
 	Upstream struct {
 		LLMBase              string `json:"llm_base"`
@@ -40,8 +38,6 @@ func defaultXiaohuanxiongConfig() XiaohuanxiongConfig {
 	x.Enabled = true
 	x.AuthDir = "./auths/xhx"
 	x.StateFile = "./data/xhx-state.json"
-	x.ModelPrefix = "xhx:"
-	x.IncludeHidden = true
 	x.Upstream.TimeoutSeconds = 120
 	x.Upstream.HeaderTimeoutSeconds = 120
 	x.Upstream.IdleTimeoutSeconds = 300
@@ -56,19 +52,6 @@ func (x *XiaohuanxiongConfig) normalize(mainAuthDir, mainStateFile string) error
 	x.StateFile = strings.TrimSpace(x.StateFile)
 	if x.StateFile == "" {
 		x.StateFile = "./data/xhx-state.json"
-	}
-	x.ModelPrefix = strings.TrimSpace(x.ModelPrefix)
-	if x.ModelPrefix == "" {
-		x.ModelPrefix = "xhx:"
-	}
-	if strings.ContainsAny(x.ModelPrefix, " \t\r\n") {
-		return fmt.Errorf("xiaohuanxiong.model_prefix 不能包含空白")
-	}
-	if !strings.HasSuffix(x.ModelPrefix, ":") {
-		x.ModelPrefix += ":"
-	}
-	if x.ModelPrefix == "cn:" || x.ModelPrefix == "global:" {
-		return fmt.Errorf("xiaohuanxiong.model_prefix 不能使用 cn:/global:（那是 WorkBuddy 的 realm 前缀）")
 	}
 	if x.AuthDir == mainAuthDir {
 		return fmt.Errorf("xiaohuanxiong.auth_dir 不能与顶层 auth_dir 相同（会混读两个 provider 的凭证）")

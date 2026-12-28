@@ -880,6 +880,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <div class="tbl-wrap">
             <table class="acc" id="xhxTable">
               <thead><tr>
+                <th class="mark" aria-hidden="true"></th>
                 <th data-xsort="name">账号 <span class="sort-ind"></span></th><th>状态</th>
                 <th data-xsort="credits">积分 <span class="sort-ind"></span></th>
                 <th data-xsort="ratio">剩余% <span class="sort-ind"></span></th>
@@ -1386,7 +1387,7 @@ socks5://user:pass@host:port"></textarea></label>
           <div class="pad">
             <div class="switch"><span class="lb">模型列表不带域前缀（裸 ID）</span>
               <input type="checkbox" name="models_bare_ids"></div>
-            <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code>（现状）；打开后只返回裸模型名，两域同名只出一条。显式写 <code>cn:</code> / <code>global:</code> 的请求始终不受影响。立即生效。</div>
+            <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code> / <code>xhx:xxx</code>；打开后 WorkBuddy 国内/国际版与小浣熊都只返回裸模型名，同名按「裸名首选来源」只出一条。显式写前缀的请求始终不受影响。立即生效。</div>
             <div class="hr"></div>
             <div class="grid3">
               <label class="fld"><span class="lb">裸名首选来源</span>
@@ -1400,14 +1401,6 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
             <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。显式前缀永不回退。立即生效。</div>
-            <div class="hr"></div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">小浣熊模型前缀</span>
-                <input name="xhx_model_prefix" placeholder="xhx:">
-                <span class="hint">/v1/models 里的小浣熊 id 前缀；/xhx/v1/models 仍返回裸 id</span></label>
-              <div class="switch"><span class="lb">小浣熊列出 hidden 模型</span>
-                <input type="checkbox" name="xhx_include_hidden"></div>
-            </div>
           </div>
         </div>
 
