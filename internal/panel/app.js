@@ -2342,6 +2342,10 @@ function renderModelMappingList() {
 }
 function collectModelMappingRows() {
   const out = {};
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    modelMappingState.forEach(m => { if (m.from && m.to) out[m.from] = m.to; });
+    return out;
+  }
   document.querySelectorAll('#modelMappingList .sort-row').forEach(row => {
     const f = row.querySelector('.mf-from'), t = row.querySelector('.mf-to');
     if (f && t && f.value.trim() && t.value.trim()) out[f.value.trim()] = t.value.trim();
