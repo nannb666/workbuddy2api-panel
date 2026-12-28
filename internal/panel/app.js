@@ -2337,18 +2337,18 @@ function renderModelMappingList() {
   box.innerHTML = modelMappingState.map((m, i) => '<div class="sort-row" data-mm="' + i + '" style="cursor:default">' +
     '<input class="mf-from" style="flex:1;min-width:0" placeholder="请求模型，如 deepseek-v4-1-flash" value="' + esc(m.from) + '">' +
     '<span class="sort-state">→</span>' +
-    '<input class="mf-to" style="flex:1;min-width:0" placeholder="上游模型，如 deepseek-v4-1-flash-1214" value="' + esc(m.to) + '">' +
+    '<input class="mf-to" style="flex:1;min-width:0" placeholder="上游模型，可留空=直通，如 deepseek-v4-1-flash-1214" value="' + esc(m.to) + '">' +
     '<button type="button" class="xs ghost" data-mm-del="' + i + '">删除</button></div>').join('');
 }
 function collectModelMappingRows() {
   const out = {};
   if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
-    modelMappingState.forEach(m => { if (m.from && m.to) out[m.from] = m.to; });
+    modelMappingState.forEach(m => { if (m.from) out[m.from] = m.to || ''; });
     return out;
   }
   document.querySelectorAll('#modelMappingList .sort-row').forEach(row => {
     const f = row.querySelector('.mf-from'), t = row.querySelector('.mf-to');
-    if (f && t && f.value.trim() && t.value.trim()) out[f.value.trim()] = t.value.trim();
+    if (f && f.value.trim()) out[f.value.trim()] = t ? t.value.trim() : '';
   });
   return out;
 }
@@ -2419,7 +2419,8 @@ function collectConfig() {
   return out;
 }
 /* 保存只提交真正变了的字段（与 NanShare 的 dirty 对比思路一致）：
-   JSON 相等即跳过；对象递归取子集，数组/标量整体当新值。 */
+   JSON 相等即跳过；对象递归取子集，数组/标量整体当新值；
+   base 有而 cur 没有的键用 null 标出，供后端深合并时删除（否则删行永远落不了盘）。 */
 function diffConfigValue(cur, base) {
   if (JSON.stringify(cur) === JSON.stringify(base)) return undefined;
   if (cur && base && typeof cur === 'object' && typeof base === 'object' && !Array.isArray(cur) && !Array.isArray(base)) {
@@ -2427,6 +2428,9 @@ function diffConfigValue(cur, base) {
     for (const k of Object.keys(cur)) {
       const d = diffConfigValue(cur[k], base[k]);
       if (d !== undefined) { out[k] = d; any = true; }
+    }
+    for (const k of Object.keys(base)) {
+      if (!(k in cur)) { out[k] = null; any = true; }
     }
     return any ? out : undefined;
   }
@@ -2436,7 +2440,9 @@ const RESTART_FIELD_LABEL = {
   state_file: 'state_file（状态文件）',
   dns_servers: 'dns_servers（DNS 服务器）',
   'upstream.blocked_dump_dir': 'upstream.blocked_dump_dir（拦截内容落盘目录）',
-  xiaohuanxiong: 'xiaohuanxiong（小浣熊配置）',
+  'xiaohuanxiong.enabled': 'xiaohuanxiong.enabled（小浣熊启用开关）',
+  'xiaohuanxiong.auth_dir': 'xiaohuanxiong.auth_dir（小浣熊授权目录）',
+  'xiaohuanxiong.state_file': 'xiaohuanxiong.state_file（小浣熊状态文件）',
 };
 function restartFieldLabel(k) { return RESTART_FIELD_LABEL[k] || k; }
 /* Go 时长字段即时校验：空 = 沿用现值（collectConfig 跳过发送）；非空必须是

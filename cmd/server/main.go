@@ -38,7 +38,7 @@ import (
 )
 
 // appVersion 网关版本（本项目 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.19.4-panel"
+const appVersion = "1.19.5-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -787,8 +787,16 @@ func restartRequiredFields(oldCfg, newCfg *Config) []string {
 	if oldCfg.Upstream.BlockedDumpDir != newCfg.Upstream.BlockedDumpDir {
 		out = append(out, "upstream.blocked_dump_dir")
 	}
-	if oldCfg.Xiaohuanxiong != newCfg.Xiaohuanxiong {
-		out = append(out, "xiaohuanxiong")
+	// 小浣熊配置：仅 enabled / auth_dir / state_file 装配期读取，改了需重启；
+	// 其余（default_model、upstream、device）可热生效，不误报重启。
+	if oldCfg.Xiaohuanxiong.Enabled != newCfg.Xiaohuanxiong.Enabled {
+		out = append(out, "xiaohuanxiong.enabled")
+	}
+	if oldCfg.Xiaohuanxiong.AuthDir != newCfg.Xiaohuanxiong.AuthDir {
+		out = append(out, "xiaohuanxiong.auth_dir")
+	}
+	if oldCfg.Xiaohuanxiong.StateFile != newCfg.Xiaohuanxiong.StateFile {
+		out = append(out, "xiaohuanxiong.state_file")
 	}
 	return out
 }
@@ -796,8 +804,14 @@ func restartRequiredFields(oldCfg, newCfg *Config) []string {
 // mergeConfigMaps 把 incoming 深合并进 cur（原地），返回 cur。
 // 对嵌套对象逐键覆盖而不是整体替换：面板表单只提交它管理的键，
 // 未提交的兄弟键（含用户手写的未知键）保持原样。
+// incoming 的 null 表示「显式删除这个键」（前端 diffConfigValue 对删行生成），
+// 以便模型映射等对象型配置能真正删掉旧条目；普通表单不会下发 null。
 func mergeConfigMaps(cur, incoming map[string]any) map[string]any {
 	for k, v := range incoming {
+		if v == nil {
+			delete(cur, k)
+			continue
+		}
 		if inMap, ok := v.(map[string]any); ok {
 			if curMap, ok := cur[k].(map[string]any); ok {
 				cur[k] = mergeConfigMaps(curMap, inMap)

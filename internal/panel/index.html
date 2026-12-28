@@ -1419,7 +1419,7 @@ socks5://user:pass@host:port"></textarea></label>
               <input type="hidden" name="model_mapping" id="modelMappingHidden" value="{}">
               <div id="modelMappingList" class="sort-list"></div>
               <div class="inline" style="margin-top:4px"><button type="button" class="xs" id="btnModelMappingAdd">+ 添加映射</button></div>
-              <span class="hint">左侧 = 客户端请求的模型名，右侧 = 实际发送给上游的模型名。可用 <code>xhx:</code> / <code>cn:</code> / <code>global:</code> 指定来源，多个候选可用 <code>|</code> 分隔（按裸名首选来源顺序选）。例：<code>deepseek-v4-1-flash → deepseek-v4-1-flash-1214 | cn:deepseek-v4.1-flash</code>。留空=直通。立即生效。</span>
+              <span class="hint">左侧 = 客户端请求的模型名，右侧 = 实际发送给上游的模型名（可留空，留空时按该名直通）。可用 <code>xhx:</code> / <code>cn:</code> / <code>global:</code> 指定来源，多个候选可用 <code>|</code> 分隔；只写模型名时按「裸名首选来源」自动归属，并依次尝试每个候选，失败自动换下一个。例：<code>deepseek-v4.1-flash → deepseek-v4.1-flash | deepseek-v4-1-flash-1214</code>。立即生效。</span>
             </div>
           </div>
         </div>
