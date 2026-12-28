@@ -34,6 +34,7 @@ type Config struct {
 	PromptMode            string          // passthrough / custom / append
 	PromptText            string          // custom/append 用的提示词文本
 	IncludeUpstreamHidden bool            // 是否把 visible:false 的目录模型也列出
+	StripSN               bool            // 展示/匹配时去掉 sn- 前缀
 	Session               *session.Router // 可选，会话粘性（同一会话粘同一账号）
 	Panel                 http.Handler    // 可选，/panel/
 	Usage                 *usage.Recorder // 可选，逐请求用量台账（按 账号×模型×时间片 分桶）
@@ -203,6 +204,13 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 //	"Qwen3.8-Max" / "qwen3.8-max" / "qmodel_38max" → "Qwen3.8-Max"
 //	"" / "auto"                                    → 默认模型
 //	其他未知                                        → 400
+func (h *Handler) displayModelID(id string) string {
+	if h.cfg.StripSN && strings.HasPrefix(id, "sn-") {
+		return strings.TrimPrefix(id, "sn-")
+	}
+	return id
+}
+
 func (h *Handler) mapModel(model, realm string) (string, error) {
 	model = strings.TrimSpace(model)
 	if model == "" || strings.EqualFold(model, "auto") {
@@ -217,6 +225,11 @@ func (h *Handler) mapModel(model, realm string) (string, error) {
 			if _, err := h.cfg.Upstream.RefreshModels(a, false); err == nil {
 				mi, ok = h.cfg.Upstream.ResolveModel(model, realm)
 			}
+		}
+	}
+	if !ok && h.cfg.StripSN && !strings.HasPrefix(model, "sn-") {
+		if mi2, ok2 := h.cfg.Upstream.ResolveModel("sn-"+model, realm); ok2 {
+			return mi2.ID, nil
 		}
 	}
 	if !ok {
@@ -257,7 +270,7 @@ func (h *Handler) modelList() []map[string]any {
 			continue
 		}
 		out = append(out, map[string]any{
-			"id":                mi.ID,
+			"id":                h.displayModelID(mi.ID),
 			"object":            "model",
 			"created":           1753600000,
 			"owned_by":          "raccoon-" + mi.Realm,
@@ -280,8 +293,14 @@ func (h *Handler) HasModel(model string) bool {
 		return false
 	}
 	h.ensureModels()
-	_, ok := h.cfg.Upstream.ResolveModel(model, "")
-	return ok
+	if _, ok := h.cfg.Upstream.ResolveModel(model, ""); ok {
+		return true
+	}
+	if h.cfg.StripSN && !strings.HasPrefix(model, "sn-") {
+		_, ok := h.cfg.Upstream.ResolveModel("sn-"+model, "")
+		return ok
+	}
+	return false
 }
 
 func (h *Handler) Models() []map[string]any {
@@ -290,7 +309,7 @@ func (h *Handler) Models() []map[string]any {
 	out := make([]map[string]any, 0, len(catalog))
 	for _, mi := range catalog {
 		entry := map[string]any{
-			"id":                      mi.ID,
+			"id":                      h.displayModelID(mi.ID),
 			"name":                    mi.Name,
 			"object":                  "model",
 			"context_length":          mi.ContextWindow,

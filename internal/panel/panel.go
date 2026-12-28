@@ -50,19 +50,20 @@ type Config struct {
 	Upstream  *upstream.Client
 	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
 	// 小浣熊第二 provider 依赖（nil = 未启用，对应接口返回 501）。
-	XHXPool       *xhxpool.Pool
-	XHXUpstream   *xhxupstream.Client
-	XHXScheduler  *xhxscheduler.Scheduler
-	XHXHandler    *xhxserver.Handler
-	XHXUsage      *xhxusage.Recorder
-	XHXRequestLog *xhxreqlog.Recorder
-	XHXAuthDir    string
-	AuthDir       string          // OAuth 登录完成后凭证落盘目录
-	DeviceIDs     *deviceid.Store // 每账号设备身份（data/device-ids/<uid>.json）
-	PresenceDir   string          // data/session-presence（账号删除时一并清 marker）
-	APIKey        string          // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode     string          // "upstash" / "noop"，仅观测透出
-	Version       string          // 面板版本号（展示用）
+	XHXPool        *xhxpool.Pool
+	XHXUpstream    *xhxupstream.Client
+	XHXScheduler   *xhxscheduler.Scheduler
+	XHXHandler     *xhxserver.Handler
+	XHXUsage       *xhxusage.Recorder
+	XHXRequestLog  *xhxreqlog.Recorder
+	XHXStickyCount func() int
+	XHXAuthDir     string
+	AuthDir        string          // OAuth 登录完成后凭证落盘目录
+	DeviceIDs      *deviceid.Store // 每账号设备身份（data/device-ids/<uid>.json）
+	PresenceDir    string          // data/session-presence（账号删除时一并清 marker）
+	APIKey         string          // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode      string          // "upstash" / "noop"，仅观测透出
+	Version        string          // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder

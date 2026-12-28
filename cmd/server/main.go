@@ -298,6 +298,9 @@ func main() {
 		HiddenModels:           livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
 		BareModelIDs:           cfg.Models.BareIDs,
 		PreferredRealm:         cfg.Pool.PreferredRealm,
+		PreferredSources:       cfg.Models.PreferredSources,
+		XHXStripSN:             cfg.Models.XHXStripSN,
+		ModelMapping:           cfg.Models.ModelMapping,
 		PromptMode:             cfg.Prompt.Mode,
 		PromptText:             cfg.PromptText,
 		PromptFallback:         cfg.Prompt.Fallback,
@@ -462,7 +465,7 @@ func main() {
 	var rootHandler http.Handler = h
 	if xhxrt != nil {
 		rootHandler = &server.ProviderRouter{Main: h, XHX: xhxrt.handler, XHXPrefix: "xhx:"}
-		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage, xhxrt.reqlog)
+		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage, xhxrt.reqlog, xhxrt.session)
 		defer xhxrt.session.Stop()
 		defer xhxrt.usage.Stop()
 		defer xhxrt.reqlog.Close()
@@ -651,6 +654,9 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		HiddenModels:           livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
 		BareModelIDs:           newCfg.Models.BareIDs,
 		PreferredRealm:         newCfg.Pool.PreferredRealm,
+		PreferredSources:       newCfg.Models.PreferredSources,
+		XHXStripSN:             newCfg.Models.XHXStripSN,
+		ModelMapping:           newCfg.Models.ModelMapping,
 		PromptMode:             newCfg.Prompt.Mode,
 		PromptText:             newCfg.PromptText,
 		PromptFallback:         newCfg.Prompt.Fallback,

@@ -69,6 +69,7 @@ type Status struct {
 	Until               time.Time `json:"until,omitempty"`
 	Reason              string    `json:"reason,omitempty"`
 	Disabled            bool      `json:"disabled"`
+	Paused              bool      `json:"paused,omitempty"`
 	ErrCount            int       `json:"err_count,omitempty"`     // 熔断连败计数
 	Degraded            int       `json:"degrade_count,omitempty"` // 降权连败计数
 	Concurrency         int       `json:"concurrency"`             // 当前并发占用
@@ -109,6 +110,7 @@ type entry struct {
 	coolUntil  time.Time
 	coolReason string
 	disabled   bool
+	paused     bool
 	reason     string
 	until      time.Time
 	errCount   int // 熔断计数（连败达阈出池）
@@ -167,7 +169,7 @@ func DefaultLimits() Limits {
 }
 
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled {
+	if e.disabled || e.paused {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -188,6 +190,7 @@ type stateAccount struct {
 	// 重启后只恢复 expire 而没有金额，卡片就只能拿总额凑，又变成假数。
 	ExpireCredits int64     `json:"expire_credits,omitempty"`
 	Disabled      bool      `json:"disabled"`
+	Paused        bool      `json:"paused,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
 	Until         time.Time `json:"until,omitempty"`
 	CoolUntil     time.Time `json:"checkin_until,omitempty"`
@@ -416,7 +419,7 @@ func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
 		if realm != "" && e.a.Realm() != realm {
 			continue
 		}
-		if !e.healthy(now) {
+		if !e.healthy(now) || e.paused {
 			continue
 		}
 		if lim := p.concurrencyLimit(e); lim > 0 && e.inFlight >= lim {
@@ -606,7 +609,7 @@ func (p *Pool) AcquireIfHealthy(uid string) (*auth.Auth, bool) {
 	defer p.mu.Unlock()
 	now := time.Now()
 	e, ok := p.byUID[uid]
-	if !ok || !e.healthy(now) {
+	if !ok || !e.healthy(now) || e.paused {
 		return nil, false
 	}
 	if lim := p.concurrencyLimit(e); lim > 0 && e.inFlight >= lim {
@@ -673,6 +676,30 @@ func (p *Pool) SetAccountPriority(uid string, n int) bool {
 		n = 9999
 	}
 	e.priority = n
+	p.saveLocked()
+	return true
+}
+
+// Pause 暂停选号（仍保号/签到/余额）；Resume 恢复。
+func (p *Pool) Pause(uid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	e.paused = true
+	p.saveLocked()
+	return true
+}
+func (p *Pool) Resume(uid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	e.paused = false
 	p.saveLocked()
 	return true
 }
@@ -1152,6 +1179,7 @@ func (p *Pool) load() {
 			expire:           s.Expire,
 			expireCredits:    s.ExpireCredits,
 			disabled:         s.Disabled,
+			paused:           s.Paused,
 			reason:           s.Reason,
 			until:            s.Until,
 			coolUntil:        s.CoolUntil,
@@ -1181,6 +1209,7 @@ func (p *Pool) saveLocked() {
 			Expire:        e.expire,
 			ExpireCredits: e.expireCredits,
 			Disabled:      e.disabled,
+			Paused:        e.paused,
 			Reason:        e.reason,
 			Until:         e.until,
 			CoolUntil:     e.coolUntil,

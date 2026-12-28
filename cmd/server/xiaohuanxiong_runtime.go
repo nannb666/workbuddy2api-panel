@@ -73,6 +73,7 @@ func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
 		PromptMode:            cfg.Prompt.Mode,
 		PromptText:            cfg.PromptText,
 		IncludeUpstreamHidden: true,
+		StripSN:               cfg.Models.XHXStripSN,
 		Session:               sess,
 		Usage:                 rec,
 		RequestLog:            rlog,

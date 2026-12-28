@@ -863,17 +863,30 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <div class="stat good" data-xfilter="healthy" style="cursor:pointer" title="点击筛选：仅可用"><div class="v" id="xsHealthy">-</div><div class="k">可用</div></div>
           <div class="stat warn" data-xfilter="cooling" style="cursor:pointer" title="点击筛选：冷却中"><div class="v" id="xsCooling">-</div><div class="k">冷却中</div></div>
           <div class="stat bad" data-xfilter="disabled" style="cursor:pointer" title="点击筛选：已禁用"><div class="v" id="xsDisabled">-</div><div class="k">已禁用</div></div>
-          <div class="stat" title="可用账号当前并发 / 并发上限合计（不含冷却、禁用）"><div class="v" id="xsConcurrency">-</div><div class="k">并发占用</div></div>
+          <div class="stat warn" data-xfilter="paused" style="cursor:pointer" title="点击筛选：仅已暂停选号"><div class="v" id="xsPaused">-</div><div class="k">已暂停选号</div></div>
+          <div class="stat" title="可用账号当前并发 / 并发上限合计（不含冷却、禁用、暂停）"><div class="v" id="xsConcurrency">-</div><div class="k">并发占用</div></div>
           <div class="stat" title="最近 5 分钟平均每分钟请求数"><div class="v" id="xsRpm">-</div><div class="k">RPM</div></div>
           <div class="stat" title="最近 5 分钟平均每分钟 Token 数"><div class="v" id="xsTpm">-</div><div class="k">TPM</div></div>
           <div class="stat"><div class="v" id="xsCredits">-</div><div class="k">积分剩余 / 总额</div></div>
+          <div class="stat"><div class="v" id="xsSticky">-</div><div class="k">粘性会话</div></div>
         </div>
         <div class="box">
           <header><h3>小浣熊账号池 <span class="hint">独立 auths/xhx + xhx-state.json</span></h3>
             <span class="grow"></span><span class="note" id="xhxNote">—</span>
+            <button class="xs" id="btnXhxSort">排序·最近成功▼</button>
+            <button class="xs" id="btnXhxProbeAll">全部探活</button>
+            <button class="xs" id="btnXhxCheckinAll">全部签到</button>
+            <button class="xs" id="btnXhxKeepaliveAll">全部保活</button>
+            <button class="xs" id="btnXhxBalanceAll">刷新全部余额</button>
             <button class="xs" id="btnXhxImport">导入小浣熊账号</button>
             <button class="xs" id="btnXhxRefresh">刷新</button>
           </header>
+          <div class="pad" id="xhxBatchBox" hidden>
+            <div class="tq-head"><b id="xhxBatchTitle">批量操作</b><span class="hint" id="xhxBatchNote"></span><span class="grow"></span>
+              <button class="xs ghost" id="xhxBatchClose">收起</button></div>
+            <div class="bar" style="height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;margin:8px 0"><i id="xhxBatchBar" style="display:block;height:100%;width:0;background:var(--accent);transition:width .3s"></i></div>
+            <div id="xhxBatchList"></div>
+          </div>
           <div class="pad">
             <div class="hint">小浣熊与 WorkBuddy 是两套独立账号池；统计与并发同 WorkBuddy 口径（只算可用账号）。导入成功后点单号「余额」「签到」刷新。</div>
           </div>
@@ -1388,19 +1401,24 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="switch"><span class="lb">模型列表不带域前缀（裸 ID）</span>
               <input type="checkbox" name="models_bare_ids"></div>
             <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code> / <code>xhx:xxx</code>；打开后 WorkBuddy 国内/国际版与小浣熊都只返回裸模型名，同名按「裸名首选来源」只出一条。显式写前缀的请求始终不受影响。立即生效。</div>
+            <div class="switch"><span class="lb">小浣熊去除 sn- 前缀</span>
+              <input type="checkbox" name="xhx_strip_sn"></div>
+            <div class="hint">只影响模型列表展示与裸名匹配：显示/接受 <code>deepseek-v4-1-flash-1214</code>，实际请求上游自动补回 <code>sn-</code>。立即生效。</div>
             <div class="hr"></div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">裸名首选来源</span>
-                <select name="preferred_realm">
-                  <option value="cn">国内版优先（默认）</option>
-                  <option value="global">国际版优先</option>
-                  <option value="xhx">小浣熊优先</option>
-                </select>
-                <span class="hint">只决定「不带前缀」的请求先试哪个来源；小浣熊优先需配合模型列表裸 ID</span></label>
+            <div class="fld">
+              <span class="lb">裸名首选来源（点击调整优先级，排最前优先）</span>
+              <div id="preferredSourceList" class="sort-list"></div>
+              <span class="hint">三个来源可任意排序：WorkBuddy 国内、WorkBuddy 国际、小浣熊；只影响不带前缀的裸模型名。立即生效。</span>
             </div>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
-            <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。显式前缀永不回退。立即生效。</div>
+            <div class="hint">开启后，首选来源选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时按优先级继续试后面的来源；跨来源会消耗对应来源的额度。显式前缀永不回退。立即生效。</div>
+            <div class="hr"></div>
+            <div class="fld">
+              <span class="lb">模型映射</span>
+              <textarea name="model_mapping" id="modelMappingInput" rows="4" placeholder="每行一条：请求模型=上游模型&#10;deepseek-v4-1-flash=deepseek-v4-1-flash-1214&#10;my-alias=xhx:sn-deepseek-v4-1-flash-1017"></textarea>
+              <span class="hint">左侧=客户端请求模型名，右侧=实际上游模型；可用 cn: / global: / xhx: 前缀指定来源。留空=直通。立即生效。</span>
+            </div>
           </div>
         </div>
 
@@ -1671,6 +1689,7 @@ socks5://user:pass@host:port"></textarea></label>
       <div class="tabs" id="addTabs">
         <button class="tab on" data-tab="login">浏览器登录</button>
         <button class="tab" data-tab="import">导入 JSON</button>
+        <button class="tab" data-tab="xhx">小浣熊授权</button>
       </div>
     </header>
     <div class="body">
@@ -1700,6 +1719,13 @@ socks5://user:pass@host:port"></textarea></label>
         <div id="importProgress" class="state" hidden><span class="dots">导入进度</span></div>
         <div id="importDone" class="state ok" hidden></div>
         <div id="importErr" class="state err" hidden></div>
+      </div>
+      <div id="addTabXhx" class="tab-panel" hidden>
+        <div class="hint">小浣熊 OAuth：打开官方授权页登录 → 浏览器会跳到 office-raccoon://auth/callback?... → 复制整条链接粘回这里。</div>
+        <div class="inline" style="margin:8px 0"><button type="button" id="btnXhxOAuthOpen">打开小浣熊授权页</button><span class="grow"></span><span class="hint">也可以把回调链接直接粘到「导入小浣熊账号」</span></div>
+        <textarea id="xhxCallbackInput" rows="3" placeholder="office-raccoon://auth/callback?code=..." style="width:100%"></textarea>
+        <div class="inline" style="margin-top:8px"><button type="button" class="primary" id="btnXhxCallbackSubmit">提交授权码</button></div>
+        <div id="xhxAuthState" class="state" hidden></div>
       </div>
     </div>
     <footer>

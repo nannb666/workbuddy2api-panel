@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	xhxserver "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/server"
 )
 
@@ -46,13 +47,22 @@ func (p *ProviderRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Model string `json:"model"`
 			}
 			_ = json.Unmarshal(body, &peek)
-			model, toXHX := peek.Model, false
+			model := strings.TrimSpace(peek.Model)
+			if mapped := strings.TrimSpace(live.ModelMapping[model]); mapped != "" {
+				model = mapped // 模型映射：请求名 → 上游模型名（可带 cn:/global:/xhx:）
+			}
+			toXHX := false
 			if strings.HasPrefix(model, p.XHXPrefix) {
 				model = strings.TrimPrefix(model, p.XHXPrefix)
 				toXHX = true
-			} else if live.BareModelIDs && p.XHX.HasModel(model) {
-				// 裸 ID 模式：只存在于小浣熊目录 → xhx；两边同名 → preferred_realm=xhx 才优先。
-				toXHX = live.PreferredRealm == "xhx" || !p.wbHasModel(model)
+			} else if strings.HasPrefix(model, "cn:") || strings.HasPrefix(model, "global:") {
+				body = replaceTopLevelModel(body, model)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+				p.Main.ServeHTTP(w, r)
+				return
+			} else if live.BareModelIDs {
+				toXHX = p.pickBareSource(model, live)
 			}
 			if toXHX {
 				body = replaceTopLevelModel(body, model)
@@ -86,7 +96,7 @@ func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 裸 ID 模式：先选首选来源，再用另一个来源补独有模型，同名去重。
-	if live.PreferredRealm == "xhx" {
+	if p.sourceBeforeXHX(live) == false {
 		out := make([]map[string]any, 0, len(wer)+len(xer))
 		seen := map[string]bool{}
 		for _, m := range xer {
@@ -123,6 +133,58 @@ func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": wer})
+}
+
+// pickBareSource 按 models.preferred_sources 的顺序选一个能服务该裸模型名的来源。
+func (p *ProviderRouter) pickBareSource(model string, live livecfg.Snapshot) bool {
+	for _, src := range p.preferredSourceOrder(live) {
+		switch src {
+		case "xhx":
+			if p.XHX.HasModel(model) {
+				return true
+			}
+		case "cn", "global":
+			if p.wbHasModelRealm(src, model) {
+				return false
+			}
+		}
+	}
+	return false
+}
+func (p *ProviderRouter) preferredSourceOrder(live livecfg.Snapshot) []string {
+	if len(live.PreferredSources) > 0 {
+		return live.PreferredSources
+	}
+	return []string{live.PreferredRealm, "global", "xhx"}
+}
+func (p *ProviderRouter) sourceBeforeXHX(live livecfg.Snapshot) bool {
+	order := p.preferredSourceOrder(live)
+	for _, s := range order {
+		if s == "xhx" {
+			return true
+		}
+		if s == "cn" || s == "global" {
+			return false
+		}
+	}
+	return false
+}
+func (p *ProviderRouter) wbHasModelRealm(realm, model string) bool {
+	if realm == "global" {
+		ids, _ := p.Main.fetchGlobalModels()
+		for _, id := range ids {
+			if id == model {
+				return true
+			}
+		}
+		return false
+	}
+	for _, mi := range p.Main.fetchDynamicModels() {
+		if mi.ID == model {
+			return true
+		}
+	}
+	return false
 }
 
 // wbHasModel 报告裸模型名是否在 WorkBuddy 对外模型表里。

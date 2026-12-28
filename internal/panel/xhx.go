@@ -14,13 +14,21 @@ import (
 	xhxreqlog "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/reqlog"
 	xhxscheduler "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/scheduler"
 	xhxserver "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/server"
+	xhxsession "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/session"
 	xhxupstream "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/upstream"
 	xhxusage "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/usage"
 )
 
 // SetXHXRuntime 注入小浣熊运行态并注册其面板路由（在 Panel.New 之后、服务启动之前调用）。
-func (p *Panel) SetXHXRuntime(pool *xhxpool.Pool, up *xhxupstream.Client, sch *xhxscheduler.Scheduler, h *xhxserver.Handler, authDir string, usage *xhxusage.Recorder, rlog *xhxreqlog.Recorder) {
+func (p *Panel) SetXHXRuntime(pool *xhxpool.Pool, up *xhxupstream.Client, sch *xhxscheduler.Scheduler, h *xhxserver.Handler, authDir string, usage *xhxusage.Recorder, rlog *xhxreqlog.Recorder, sess *xhxsession.Router) {
+	p.cfg.XHXStickyCount = func() int {
+		if sess == nil {
+			return 0
+		}
+		return sess.Count()
+	}
 	p.cfg.XHXPool, p.cfg.XHXUpstream, p.cfg.XHXScheduler, p.cfg.XHXHandler, p.cfg.XHXAuthDir, p.cfg.XHXUsage, p.cfg.XHXRequestLog = pool, up, sch, h, authDir, usage, rlog
+	p.mux.HandleFunc("GET /panel/api/xhx/login/url", p.withAuth(p.xhxLoginURL))
 	p.mux.HandleFunc("GET /panel/api/xhx/overview", p.withAuth(p.xhxOverview))
 	p.mux.HandleFunc("GET /panel/api/xhx/models", p.withAuth(p.xhxModels))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/import", p.withAuth(p.xhxAccountImport))
@@ -29,7 +37,10 @@ func (p *Panel) SetXHXRuntime(pool *xhxpool.Pool, up *xhxupstream.Client, sch *x
 	p.mux.HandleFunc("PUT /panel/api/xhx/accounts/{uid}/priority", p.withAuth(p.xhxAccountPriority))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/bind_device", p.withAuth(p.xhxAccountBindDevice))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/balance", p.withAuth(p.xhxAccountBalance))
+	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/keepalive", p.withAuth(p.xhxAccountKeepalive))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/disable", p.withAuth(p.xhxAccountDisable))
+	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/pause", p.withAuth(p.xhxAccountPause))
+	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/resume", p.withAuth(p.xhxAccountResume))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/enable", p.withAuth(p.xhxAccountEnable))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/{uid}/remove", p.withAuth(p.xhxAccountRemove))
 }
@@ -56,11 +67,13 @@ func (p *Panel) xhxOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	list := p.cfg.XHXPool.List()
 	total := len(list)
-	healthy, cooling, disabled, concurrencyUsed, concurrencyLimit := 0, 0, 0, 0, 0
+	healthy, cooling, disabled, paused, concurrencyUsed, concurrencyLimit := 0, 0, 0, 0, 0, 0
 	var creditsAvailable, creditsAvailableTotal int64
 	for _, st := range list {
 		if st.Disabled {
 			disabled++
+		} else if st.Paused {
+			paused++
 		} else if st.Cooling {
 			cooling++
 		} else {
@@ -76,6 +89,10 @@ func (p *Panel) xhxOverview(w http.ResponseWriter, r *http.Request) {
 	var rpm, tpm int64
 	if p.cfg.XHXUsage != nil {
 		rpm, tpm = p.cfg.XHXUsage.Performance5m()
+	}
+	sticky := 0
+	if p.cfg.XHXStickyCount != nil {
+		sticky = p.cfg.XHXStickyCount()
 	}
 	// 账号级成功/失败/请求/Token：xhxusage 的 by_account 聚合按账号带出；没有记录的号保持 0。
 	views := make([]xhxAccountView, 0, len(list))
@@ -107,10 +124,10 @@ func (p *Panel) xhxOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": p.cfg.Version, "total": total, "healthy": healthy, "cooling": cooling,
-		"disabled": disabled, "paused": 0, "concurrency_used": concurrencyUsed,
+		"disabled": disabled, "paused": paused, "concurrency_used": concurrencyUsed,
 		"concurrency_limit": concurrencyLimit, "rpm": rpm, "tpm": tpm,
 		"credits_available": creditsAvailable, "credits_available_total": creditsAvailableTotal,
-		"accounts": views, "account_sort": p.AccountSort(),
+		"accounts": views, "account_sort": p.AccountSort(), "sticky_sessions": sticky,
 	})
 }
 
@@ -377,4 +394,54 @@ func (p *Panel) xhxPackages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
+}
+
+func (p *Panel) xhxAccountPause(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.XHXPool == nil {
+		writeErr(w, http.StatusNotImplemented, "小浣熊 provider 未启用")
+		return
+	}
+	if !p.cfg.XHXPool.Pause(r.PathValue("uid")) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+func (p *Panel) xhxAccountResume(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.XHXPool == nil {
+		writeErr(w, http.StatusNotImplemented, "小浣熊 provider 未启用")
+		return
+	}
+	if !p.cfg.XHXPool.Resume(r.PathValue("uid")) {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (p *Panel) xhxAccountKeepalive(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.XHXUpstream == nil || p.cfg.XHXPool == nil {
+		writeErr(w, http.StatusNotImplemented, "小浣熊 provider 未启用")
+		return
+	}
+	uid := r.PathValue("uid")
+	a := p.cfg.XHXPool.AuthByUID(uid)
+	if a == nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	if err := p.cfg.XHXUpstream.RefreshToken(a); err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := a.SaveAtomic(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "expires_at": a.ExpiresAtValue()})
+}
+
+func (p *Panel) xhxLoginURL(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.XHXUpstream == nil { writeErr(w, http.StatusNotImplemented, "小浣熊 provider 未启用"); return }
+	writeJSON(w, http.StatusOK, map[string]any{"url": p.cfg.XHXUpstream.AuthorizeURL("办公小浣熊客户端")})
 }

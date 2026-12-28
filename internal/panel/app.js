@@ -2206,7 +2206,8 @@ const CFG_MAP = {
   cost_explore_interval: ['pool', 'cost_explore_interval'],
   credit_floor: ['pool', 'credit_floor'],
   models_bare_ids: ['models', 'bare_ids'],
-  preferred_realm: ['pool', 'preferred_realm'],
+  xhx_strip_sn: ['models', 'xhx_strip_sn'],
+  model_mapping: ['models', 'model_mapping'],
   cross_domain_fallback: ['pool', 'cross_domain_fallback'],
   expiring_soon: ['pool', 'expiring_soon'],
   soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
@@ -2279,6 +2280,9 @@ async function loadConfig() {
     applyModelLocksPosition(cfgLoaded && cfgLoaded.panel && cfgLoaded.panel.model_locks_position);
     preferState = normalizePrefer(cfgLoaded && cfgLoaded.pool && cfgLoaded.pool.prefer);
     renderPreferList();
+    preferredSources = normalizePreferredSources(cfgLoaded && cfgLoaded.models && cfgLoaded.models.preferred_sources);
+    renderPreferredSourceList();
+    if ($('modelMappingInput')) $('modelMappingInput').value = modelMappingText(cfgLoaded && cfgLoaded.models && cfgLoaded.models.model_mapping);
     $('cfgPath').textContent = d.path || '';
     const f = $('cfgForm');
     for (const [name, path] of Object.entries(CFG_MAP)) {
@@ -2302,6 +2306,39 @@ const PREFER_FIELDS = [
   ['idle', '久未使用'],
 ];
 let preferState = { key: 'expiring', dir: -1 };
+
+let preferredSources = ['cn', 'global', 'xhx'];
+const PREFERRED_SOURCE_NAMES = { cn: 'WorkBuddy 国内', global: 'WorkBuddy 国际', xhx: '小浣熊' };
+function normalizePreferredSources(v) {
+  const all = ['cn', 'global', 'xhx'], out = [];
+  (Array.isArray(v) ? v : []).forEach(x => { const k = String(x).toLowerCase(); if (all.includes(k) && !out.includes(k)) out.push(k); });
+  all.forEach(k => { if (!out.includes(k)) out.push(k); });
+  return out;
+}
+function renderPreferredSourceList() {
+  const box = $('preferredSourceList'); if (!box) return;
+  box.innerHTML = preferredSources.map((k, i) => '<div class="sort-row" data-source="' + k + '">' +
+    '<span class="sort-name">' + esc(PREFERRED_SOURCE_NAMES[k] || k) + '</span>' +
+    '<span class="sort-state">优先级 ' + (i + 1) + '</span></div>').join('');
+}
+if ($('preferredSourceList')) $('preferredSourceList').addEventListener('click', ev => {
+  const row = ev.target.closest('.sort-row'); if (!row) return;
+  const k = row.dataset.source; preferredSources = [k, ...preferredSources.filter(x => x !== k)];
+  renderPreferredSourceList(); $('cfgNote').textContent = '裸名来源优先级已改，点保存后热生效';
+});
+function modelMappingText(obj) {
+  return Object.entries(obj || {}).map(([k, v]) => k + '=' + v).join('\n');
+}
+function modelMappingFromInput() {
+  const el = $('modelMappingInput'); if (!el) return {};
+  const out = {};
+  for (const line of el.value.split(/\r?\n/)) {
+    const i = line.indexOf('='); if (i < 0) continue;
+    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
 
 function normalizePrefer(v) {
   const key = v && typeof v.key === 'string' ? v.key : '';
@@ -2352,6 +2389,8 @@ function collectConfig() {
   }
   // 选号优先不是表单控件（行式列表），单独塞回 pool.prefer。
   put(out, ['pool', 'prefer'], { key: preferState.key, dir: preferState.dir });
+  put(out, ['models', 'preferred_sources'], preferredSources.slice());
+  put(out, ['models', 'model_mapping'], modelMappingFromInput());
   return out;
 }
 /* 保存只提交真正变了的字段（与 NanShare 的 dirty 对比思路一致）：
@@ -2465,6 +2504,9 @@ function switchAddTab(tab) {
   document.querySelectorAll('#addTabs .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('addTabLogin').hidden = tab !== 'login';
   $('addTabImport').hidden = tab !== 'import';
+  if ($('addTabXhx')) $('addTabXhx').hidden = tab !== 'xhx';
+  if ($('btnStartLogin')) $('btnStartLogin').hidden = tab === 'xhx' || !!loginState;
+  if (tab === 'xhx') { $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true; }
 }
 document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
@@ -4761,7 +4803,7 @@ applyExpFold();
 /* ══ 小浣熊账号池（第二 provider）：同页双标签，卡片/列/排序复用 WorkBuddy 样式 ══ */
 let xhxOverviewData = null;
 let xhxAccFilter = 'healthy';
-let xhxAccSort = { key: 'credits', dir: -1 };
+let xhxAccSort = { key: 'last_success', dir: -1 };
 
 function switchAccountProvider(p) {
   if (p !== 'xhx') p = 'workbuddy';
@@ -4782,9 +4824,10 @@ function xhxFilteredSorted(list) {
   const filtered = list.filter(s => {
     switch (xhxAccFilter) {
       case 'total': return true;
-      case 'cooling': return !!s.cooling && !s.disabled;
+      case 'cooling': return !!s.cooling && !s.disabled && !s.paused;
       case 'disabled': return !!s.disabled;
-      case 'healthy': default: return !s.disabled && !s.cooling;
+      case 'paused': return !!s.paused;
+      case 'healthy': default: return !s.disabled && !s.cooling && !s.paused;
     }
   });
   const keyf = {
@@ -4831,11 +4874,13 @@ async function loadXhxOverview(quiet) {
     const d = await api('xhx/overview');
     xhxOverviewData = d;
     setText('xsTotal', d.total || 0); setText('xsHealthy', d.healthy || 0);
-    setText('xsCooling', d.cooling || 0); setText('xsDisabled', d.disabled || 0);
+    setText('xsCooling', d.cooling || 0); setText('xsDisabled', d.disabled || 0); setText('xsPaused', d.paused || 0);
     setText('xsConcurrency', (d.concurrency_used || 0) + ' / ' + (d.concurrency_limit || 0));
     setText('xsRpm', formatCompactTokens(d.rpm || 0)); setText('xsTpm', formatCompactTokens(d.tpm || 0));
     setText('xsCredits', (d.credits_available_total > 0 ? (d.credits_available || 0) + ' / ' + d.credits_available_total : (d.credits_available || 0)));
     setText('xhxNote', '账号 ' + (d.total || 0) + ' · 可用 ' + (d.healthy || 0));
+    setText('xsSticky', d.sticky_sessions == null ? '-' : d.sticky_sessions);
+    document.querySelectorAll('#xhxPoolPane [data-xfilter]').forEach(el => { el.style.boxShadow = el.dataset.xfilter === xhxAccFilter ? 'inset 0 0 0 2px var(--ink-2)' : ''; });
     renderXhxAccounts(d.accounts || []);
     updateXhxSortIndicators();
   } catch (e) { if (!quiet) toast('小浣熊概览读取失败：' + e.message, 'err'); }
@@ -4881,6 +4926,8 @@ function renderXhxAccounts(allList) {
         '<button class="xs ghost" data-xact="bind_device" data-uid="' + esc(s.uid) + '" title="可信设备绑定（每日积分资格）">绑设备</button>' +
         (s.disabled ? '<button class="xs ghost" data-xact="enable" data-uid="' + esc(s.uid) + '">启用</button>'
                     : '<button class="xs ghost" data-xact="disable" data-uid="' + esc(s.uid) + '">禁用</button>') +
+        (s.paused ? '<button class="xs ghost" data-xact="resume" data-uid="' + esc(s.uid) + '">恢复选号</button>'
+                  : '<button class="xs ghost" data-xact="pause" data-uid="' + esc(s.uid) + '">暂停选号</button>') +
         '<button class="xs ghost danger" data-xact="remove" data-uid="' + esc(s.uid) + '">移除</button>' +
       '</td></tr>';
   }).join('');
@@ -4894,7 +4941,7 @@ async function xhxAccountAction(act, uid) {
     toast(act === 'checkin' ? ('签到：' + (r.status || '完成') + (r.credits ? ' +' + r.credits : '') + (r.reason ? '（' + r.reason + '）' : ''))
       : act === 'balance' ? ('余额：' + (r.remain == null ? '已刷新' : r.remain + ' / ' + (r.total || 0)))
       : act === 'bind_device' ? ('设备：' + (r.device_bound || '已绑定'))
-      : ({ disable: '已禁用', enable: '已启用', remove: '已移除' }[act] || '完成'), 'ok');
+      : ({ disable: '已禁用', enable: '已启用', pause: '已暂停选号', resume: '已恢复选号', remove: '已移除' }[act] || '完成'), 'ok');
   } catch (e) { toast(e.message, 'err'); }
   finally { xhxActionLock = false; loadXhxOverview(true); }
 }
@@ -4926,3 +4973,69 @@ if ($('btnXhxImport')) $('btnXhxImport').onclick = async () => {
   } catch (e) { toast('导入失败：' + e.message, 'err'); }
 };
 if ($('xhxPoolPane')) $('xhxPoolPane').hidden = true;
+
+
+/* ══ 小浣熊批量操作（全部探活/签到/保活/余额）+ 进度条 ══ */
+const XHX_SORT_NAMES = { last_success: '最近成功', credits: '积分', success: '成功', priority: '优先级', concurrency: '并发', name: '账号' };
+let xhxBatchRunning = false;
+function xhxSortLabel() { return '排序·' + (XHX_SORT_NAMES[xhxAccSort.key] || xhxAccSort.key) + (xhxAccSort.dir > 0 ? '▲' : '▼'); }
+if ($('btnXhxSort')) $('btnXhxSort').onclick = () => {
+  const order = ['last_success', 'credits', 'success', 'priority', 'concurrency', 'name'];
+  const i = order.indexOf(xhxAccSort.key);
+  xhxAccSort = { key: order[(i + 1) % order.length], dir: -1 };
+  $('btnXhxSort').textContent = xhxSortLabel();
+  updateXhxSortIndicators();
+  if (xhxOverviewData) renderXhxAccounts(xhxOverviewData.accounts || []);
+};
+if ($('btnXhxSort')) $('btnXhxSort').textContent = xhxSortLabel();
+function xhxBatchShow(title) {
+  if ($('xhxBatchBox')) $('xhxBatchBox').hidden = false;
+  setText('xhxBatchTitle', title); setText('xhxBatchNote', '准备中…');
+  const b = $('xhxBatchBar'); if (b) b.style.width = '0%';
+  if ($('xhxBatchList')) $('xhxBatchList').innerHTML = '';
+}
+function xhxBatchProgress(done, total, ok, fail) {
+  setText('xhxBatchNote', done + ' / ' + total + ' · 成功 ' + ok + ' · 失败 ' + fail);
+  const b = $('xhxBatchBar'); if (b) b.style.width = total ? Math.round(done / total * 100) + '%' : '100%';
+}
+async function xhxBatchRun(kind) {
+  if (xhxBatchRunning) return toast('已有小浣熊批量任务在跑', 'err');
+  const list = xhxFilteredSorted((xhxOverviewData && xhxOverviewData.accounts) || []);
+  const title = { probe: '全部探活', checkin: '全部签到', keepalive: '全部保活', balance: '刷新全部余额' }[kind];
+  const path = kind === 'checkin' ? 'checkin' : kind === 'keepalive' ? 'keepalive' : 'balance';
+  xhxBatchRunning = true; xhxBatchShow(title);
+  let ok = 0, fail = 0;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i], uid = s.uid;
+    setText('xhxBatchNote', (i + 1) + ' / ' + list.length + ' · ' + (s.nickname || uid));
+    $('xhxBatchList').innerHTML = '<div class="hint">当前：' + esc(s.nickname || uid) + '</div>';
+    try { await api('xhx/accounts/' + encodeURIComponent(uid) + '/' + path, { method: 'POST' }); ok++; }
+    catch (e) { fail++; $('xhxBatchList').innerHTML += '<div class="hint" style="color:var(--bad)">' + esc(uid) + '：' + esc(e.message) + '</div>'; }
+    xhxBatchProgress(i + 1, list.length, ok, fail);
+  }
+  xhxBatchRunning = false;
+  toast(title + '完成：成功 ' + ok + '，失败 ' + fail, fail ? 'err' : 'ok');
+  loadXhxOverview(true);
+}
+if ($('btnXhxProbeAll')) $('btnXhxProbeAll').onclick = () => xhxBatchRun('probe');
+if ($('btnXhxCheckinAll')) $('btnXhxCheckinAll').onclick = () => xhxBatchRun('checkin');
+if ($('btnXhxKeepaliveAll')) $('btnXhxKeepaliveAll').onclick = () => xhxBatchRun('keepalive');
+if ($('btnXhxBalanceAll')) $('btnXhxBalanceAll').onclick = () => xhxBatchRun('balance');
+if ($('xhxBatchClose')) $('xhxBatchClose').onclick = () => $('xhxBatchBox').hidden = true;
+
+
+if ($('btnXhxOAuthOpen')) $('btnXhxOAuthOpen').onclick = async () => {
+  try { const r = await api('xhx/login/url'); window.open(r.url, '_blank', 'noopener'); }
+  catch (e) { toast('获取小浣熊授权链接失败：' + e.message, 'err'); }
+};
+if ($('btnXhxCallbackSubmit')) $('btnXhxCallbackSubmit').onclick = async () => {
+  const text = ($('xhxCallbackInput') || {}).value || '';
+  if (!text.trim()) return toast('请粘贴小浣熊回调链接', 'err');
+  $('xhxAuthState').hidden = false; $('xhxAuthState').textContent = '提交中…'; $('xhxAuthState').className = 'state';
+  try {
+    const r = await api('xhx/accounts/import', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
+    $('xhxAuthState').textContent = '已添加：' + (r.nickname || r.uid || '');
+    $('xhxAuthState').className = 'state ok';
+    loadXhxOverview(true);
+  } catch (e) { $('xhxAuthState').textContent = e.message; $('xhxAuthState').className = 'state err'; }
+};

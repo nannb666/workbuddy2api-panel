@@ -250,6 +250,12 @@ type Config struct {
 		BareIDs bool `json:"bare_ids"`
 		// Allowed 对外暴露的模型白名单；空 = 不启用。语法同 Hidden。
 		Allowed []string `json:"allowed"`
+		// XHXStripSN 小浣熊模型展示时去掉 `sn-` 前缀（请求时后端自动补回）。
+		XHXStripSN bool `json:"xhx_strip_sn"`
+		// PreferredSources 裸模型名的来源优先级：cn / global / xhx 任意排序。
+		PreferredSources []string `json:"preferred_sources"`
+		// ModelMapping 请求模型名 → 上游模型名（可带 cn:/global:/xhx: 前缀）；实时生效。
+		ModelMapping map[string]string `json:"model_mapping"`
 	} `json:"models"`
 
 	Prompt struct {
@@ -738,6 +744,41 @@ func (c *Config) normalize() error {
 		c.Pool.PreferredRealm = "xhx"
 	default:
 		c.Pool.PreferredRealm = "cn"
+	}
+	// 裸名来源优先级列表（选号优先式）：去重并补齐三个来源；旧配置只有 preferred_realm 时迁移。
+	if len(c.Models.PreferredSources) == 0 {
+		first := c.Pool.PreferredRealm
+		if first != "global" && first != "xhx" {
+			first = "cn"
+		}
+		c.Models.PreferredSources = []string{first}
+		for _, s := range []string{"cn", "global", "xhx"} {
+			if s != first {
+				c.Models.PreferredSources = append(c.Models.PreferredSources, s)
+			}
+		}
+	}
+	seenSource := map[string]bool{}
+	var sources []string
+	for _, s := range c.Models.PreferredSources {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if (s == "cn" || s == "global" || s == "xhx") && !seenSource[s] {
+			seenSource[s] = true
+			sources = append(sources, s)
+		}
+	}
+	for _, s := range []string{"cn", "global", "xhx"} {
+		if !seenSource[s] {
+			sources = append(sources, s)
+		}
+	}
+	c.Models.PreferredSources = sources
+	// PreferredRealm 仅保留 WorkBuddy 内部路由兼容：取来源列表里第一个 cn/global。
+	for _, s := range sources {
+		if s == "cn" || s == "global" {
+			c.Pool.PreferredRealm = s
+			break
+		}
 	}
 	if c.Pool.BreakerThreshold <= 0 {
 		c.Pool.BreakerThreshold = 3
