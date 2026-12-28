@@ -2219,6 +2219,17 @@ const CFG_MAP = {
   request_client_info: ['logging', 'request_client_info'],
   request_archive_context: ['logging', 'request_archive_context'],
   restriction_continue: ['upstream', 'restriction_continue'],
+  xhx_enabled: ['xiaohuanxiong', 'enabled'],
+  xhx_model_prefix: ['xiaohuanxiong', 'model_prefix'],
+  xhx_include_hidden: ['xiaohuanxiong', 'include_upstream_hidden'],
+  xhx_default_model: ['xiaohuanxiong', 'default_model'],
+  xhx_llm_base: ['xiaohuanxiong', 'upstream', 'llm_base'],
+  xhx_auth_base: ['xiaohuanxiong', 'upstream', 'auth_base'],
+  xhx_points_base: ['xiaohuanxiong', 'upstream', 'points_base'],
+  xhx_origin: ['xiaohuanxiong', 'upstream', 'origin'],
+  xhx_client_version: ['xiaohuanxiong', 'upstream', 'client_version'],
+  xhx_max_in_flight: ['xiaohuanxiong', 'pool', 'max_in_flight'],
+  xhx_chat_send_device_id: ['xiaohuanxiong', 'device', 'chat_send_device_id'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
  *
@@ -2362,6 +2373,7 @@ const RESTART_FIELD_LABEL = {
   state_file: 'state_file（状态文件）',
   dns_servers: 'dns_servers（DNS 服务器）',
   'upstream.blocked_dump_dir': 'upstream.blocked_dump_dir（拦截内容落盘目录）',
+  xiaohuanxiong: 'xiaohuanxiong（小浣熊配置）',
 };
 function restartFieldLabel(k) { return RESTART_FIELD_LABEL[k] || k; }
 /* Go 时长字段即时校验：空 = 沿用现值（collectConfig 跳过发送）；非空必须是
@@ -4743,3 +4755,80 @@ if ($('btnExpFold')) {
   };
 }
 applyExpFold();
+
+/* ══ 小浣熊账号池（第二 provider）：同页双标签 ══════════════════════════ */
+let xhxOverviewData = null;
+
+function switchAccountProvider(p) {
+  if (p !== 'xhx') p = 'workbuddy';
+  document.querySelectorAll('#providerTabs .tab').forEach(b => b.classList.toggle('on', b.dataset.provider === p));
+  const wb = $('wbPoolPane'), xp = $('xhxPoolPane');
+  if (wb) wb.hidden = p === 'xhx';
+  if (xp) xp.hidden = p !== 'xhx';
+  if (p === 'xhx') loadXhxOverview(false);
+}
+document.querySelectorAll('#providerTabs .tab').forEach(b => {
+  b.addEventListener('click', () => switchAccountProvider(b.dataset.provider));
+});
+
+async function loadXhxOverview(quiet) {
+  try {
+    const d = await api('xhx/overview');
+    xhxOverviewData = d;
+    setText('xhxNote', '账号 ' + (d.total || 0) + ' · 可用 ' + (d.healthy || 0) + ' · 在途 ' + (d.in_flight || 0));
+    if ($('xhxStats')) {
+      $('xhxStats').innerHTML = ['账号总数 ' + (d.total || 0), '可用 ' + (d.healthy || 0), '冷却中 ' + (d.cooling || 0), '已禁用 ' + (d.disabled || 0), '在途 ' + (d.in_flight || 0)]
+        .map(x => '<span class="tag">' + esc(x) + '</span>').join(' ');
+    }
+    renderXhxAccounts(d.accounts || []);
+  } catch (e) { if (!quiet) toast('小浣熊概览读取失败：' + e.message, 'err'); }
+}
+
+function renderXhxAccounts(list) {
+  const tb = $('xhxBody'); if (!tb) return;
+  tb.innerHTML = list.map(s => {
+    const tag = s.disabled ? '<span class="tag bad">已禁用</span>'
+      : (s.cooling ? '<span class="tag warn">冷却中</span>' : '<span class="tag ok">可用</span>');
+    const nick = s.nickname ? esc(s.nickname) + ' <span class="hint">' + esc(s.uid) + '</span>' : esc(s.uid);
+    return '<tr><td>' + nick + '</td>' +
+      '<td class="num">' + (s.credits == null ? '—' : esc(s.credits)) + '</td>' +
+      '<td>' + tag + '</td><td>' + esc(s.reason || '') + '</td>' +
+      '<td class="num">' + (s.in_flight || 0) + '</td>' +
+      '<td class="acts">' +
+        '<button class="xs ghost" data-xact="checkin" data-uid="' + esc(s.uid) + '">签到</button>' +
+        '<button class="xs ghost" data-xact="balance" data-uid="' + esc(s.uid) + '">余额</button>' +
+        '<button class="xs ghost" data-xact="bind_device" data-uid="' + esc(s.uid) + '" title="可信设备绑定（每日积分资格）">绑设备</button>' +
+        (s.disabled ? '<button class="xs ghost" data-xact="enable" data-uid="' + esc(s.uid) + '">启用</button>'
+                    : '<button class="xs ghost" data-xact="disable" data-uid="' + esc(s.uid) + '">禁用</button>') +
+        '<button class="xs ghost danger" data-xact="remove" data-uid="' + esc(s.uid) + '">移除</button>' +
+      '</td></tr>';
+  }).join('');
+}
+
+let xhxActionLock = false;
+async function xhxAccountAction(act, uid) {
+  if (xhxActionLock) return; xhxActionLock = true;
+  try {
+    const r = await api('xhx/accounts/' + encodeURIComponent(uid) + '/' + act, { method: 'POST' });
+    toast(act === 'checkin' ? ('签到：' + (r.status || '完成') + (r.credits ? ' +' + r.credits : '') + (r.reason ? '（' + r.reason + '）' : ''))
+      : act === 'balance' ? ('余额：' + (r.remain == null ? '已刷新' : r.remain + ' / ' + (r.total || 0)))
+      : act === 'bind_device' ? ('设备：' + (r.device_bound || '已绑定'))
+      : ({ disable: '已禁用', enable: '已启用', remove: '已移除' }[act] || '完成'), 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { xhxActionLock = false; loadXhxOverview(true); }
+}
+if ($('xhxBody')) $('xhxBody').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-xact]'); if (!b) return;
+  xhxAccountAction(b.dataset.xact, b.dataset.uid);
+});
+if ($('btnXhxRefresh')) $('btnXhxRefresh').onclick = () => loadXhxOverview(false);
+if ($('btnXhxImport')) $('btnXhxImport').onclick = async () => {
+  const text = prompt('粘贴小浣熊账号 JSON、access_token，或 office-raccoon://auth/callback?... 授权回调链接');
+  if (!text || !text.trim()) return;
+  try {
+    const r = await api('xhx/accounts/import', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
+    toast('已导入小浣熊账号：' + (r.nickname || r.uid || ''), 'ok');
+    loadXhxOverview(true);
+  } catch (e) { toast('导入失败：' + e.message, 'err'); }
+};
+if ($('xhxPoolPane')) $('xhxPoolPane').hidden = true;

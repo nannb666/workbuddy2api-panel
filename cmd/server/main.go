@@ -453,6 +453,21 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// 小浣熊第二 provider：平行栈，独立 auth/state/pool；同端口由 ProviderRouter 分流。
+	xhxrt, err := newXHXRuntime(cfg)
+	if err != nil {
+		log.Fatalf("xhx runtime: %v", err)
+	}
+	var rootHandler http.Handler = h
+	if xhxrt != nil {
+		rootHandler = &server.ProviderRouter{Main: h, XHX: xhxrt.handler, XHXPrefix: cfg.Xiaohuanxiong.ModelPrefix}
+		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir)
+		defer xhxrt.session.Stop()
+		go xhxrt.scheduler.Run(ctx)
+		go xhxrt.scheduler.CatchUp()
+	}
+
 	// 后台任务作业：状态与 state 同目录，重启恢复未完成作业。
 	if err := pn.StartTaskJobs(ctx, stateSibling(cfg.StateFile, "task-jobs.json")); err != nil {
 		p.Flush()
@@ -487,7 +502,7 @@ func main() {
 	}()
 
 	log.Printf("workbuddy2api listening on %s (api_key=%v)，管理面板 http://127.0.0.1%s/panel/", cfg.Listen, cfg.APIKey != "", panelListenPath(cfg.Listen))
-	if err := srvRunner.Start(h, cfg); err != nil {
+	if err := srvRunner.Start(rootHandler, cfg); err != nil {
 		log.Fatalf("http: %v", err)
 	}
 	<-ctx.Done()
@@ -763,6 +778,9 @@ func restartRequiredFields(oldCfg, newCfg *Config) []string {
 	}
 	if oldCfg.Upstream.BlockedDumpDir != newCfg.Upstream.BlockedDumpDir {
 		out = append(out, "upstream.blocked_dump_dir")
+	}
+	if oldCfg.Xiaohuanxiong != newCfg.Xiaohuanxiong {
+		out = append(out, "xiaohuanxiong")
 	}
 	return out
 }

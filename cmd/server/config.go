@@ -170,6 +170,9 @@ type Config struct {
 		BillingBase string `json:"billing_base"`
 	} `json:"global"`
 
+	// Xiaohuanxiong 小浣熊（xiaohuanxiong.com）第二 provider。公共配置仍走顶层字段。
+	Xiaohuanxiong XiaohuanxiongConfig `json:"xiaohuanxiong"`
+
 	CN struct {
 		// ChatBase 国内版 chat/模型目录上游 base 覆盖；空 = 回落内置默认
 		// https://copilot.tencent.com（internal/upstream.New 的 ChatBaseCN）。
@@ -393,6 +396,7 @@ func Default() *Config {
 	// Global.Enabled 缺省 true（纯 CN 行为不变：CN 账号恒判 cn，global base 不被使用）；
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
+	c.Xiaohuanxiong = defaultXiaohuanxiongConfig()
 	c.Features.SanitizeBlacklistFingerprints = true
 	c.Features.EmbeddingsEnabled = false
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：透传客户端原始 system（对齐上游；custom 由用户显式选择）
@@ -796,6 +800,9 @@ func (c *Config) normalize() error {
 		c.TaskSweepInterval = time.Duration(c.Schedule.TaskSweepMinutes) * time.Minute
 	}
 	if err := c.validateScheduleHours(); err != nil {
+		return err
+	}
+	if err := c.Xiaohuanxiong.normalize(c.AuthDir, c.StateFile); err != nil {
 		return err
 	}
 	return c.normalizePrompt()

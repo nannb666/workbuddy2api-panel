@@ -727,6 +727,11 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 
     <!-- 账号池 -->
     <section class="view" id="view-accounts">
+      <div class="tabs" id="providerTabs" style="margin-bottom:12px">
+        <button class="tab on" data-provider="workbuddy">WorkBuddy</button>
+        <button class="tab" data-provider="xhx">小浣熊</button>
+      </div>
+      <div id="wbPoolPane">
       <div class="stats">
         <div class="stat" data-filter="total" style="cursor:pointer" title="点击筛选：全部账号"><div class="v" id="sTotal">-</div><div class="k">账号总数</div></div>
         <div class="stat good" data-filter="healthy" style="cursor:pointer" title="点击筛选：仅可用"><div class="v" id="sHealthy">-</div><div class="k">可用</div></div>
@@ -848,6 +853,27 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           </tr></thead>
           <tbody id="mlBody"></tbody>
         </table>
+        </div>
+      </div>
+      </div>
+
+      <div id="xhxPoolPane" hidden>
+        <div class="box">
+          <header><h3>小浣熊账号池 <span class="hint">独立 auths/xhx + xhx-state.json</span></h3>
+            <span class="grow"></span><span class="note" id="xhxNote">—</span>
+            <button class="xs" id="btnXhxImport">导入小浣熊账号</button>
+            <button class="xs" id="btnXhxRefresh">刷新</button>
+          </header>
+          <div class="pad">
+            <div class="grid3" id="xhxStats"></div>
+            <div class="hint">小浣熊与 WorkBuddy 是两套独立账号池；这里显示小浣熊池的积分/冷却/在途。导入成功后点单号「余额」「签到」刷新。</div>
+          </div>
+          <div class="tbl-wrap">
+            <table class="acc">
+              <thead><tr><th>账号</th><th>积分</th><th>状态</th><th>原因</th><th class="num">在途</th><th class="c-acts"></th></tr></thead>
+              <tbody id="xhxBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -1350,6 +1376,14 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
             <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。显式前缀永不回退。立即生效。</div>
+            <div class="hr"></div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">小浣熊模型前缀</span>
+                <input name="xhx_model_prefix" placeholder="xhx:">
+                <span class="hint">/v1/models 里的小浣熊 id 前缀；/xhx/v1/models 仍返回裸 id</span></label>
+              <div class="switch"><span class="lb">小浣熊列出 hidden 模型</span>
+                <input type="checkbox" name="xhx_include_hidden"></div>
+            </div>
           </div>
         </div>
 
@@ -1404,6 +1438,26 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="switch"><span class="lb">11140 继续轮换（关闭停手保护）</span>
               <input type="checkbox" name="restriction_continue"></div>
             <div class="hint" style="margin-top:6px">默认不勾选 = 保护开启：命中 403 / 11140 立即禁用该号并停止本请求轮换，短窗内多个号命中还会全池暂停（防设备/出口级连坐）。勾选后：命中号仍禁用，但本请求继续轮换试下一个号，连坐暂停门整体停用。立即生效，无需重启。</div>
+            <div class="hr"></div>
+            <div class="grid3">
+              <div class="switch"><span class="lb">启用小浣熊 provider</span>
+                <input type="checkbox" name="xhx_enabled"></div>
+              <label class="fld"><span class="lb">小浣熊默认模型</span>
+                <input name="xhx_default_model" placeholder="留空 = 上游默认目录"></label>
+              <label class="fld"><span class="lb">小浣熊客户端版本</span>
+                <input name="xhx_client_version" placeholder="留空 = 内置 v1.3.2"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">小浣熊 LLM 基址</span><input name="xhx_llm_base" placeholder="https://xiaohuanxiong.com/api/web/llm/v2"></label>
+              <label class="fld"><span class="lb">小浣熊 Auth 基址</span><input name="xhx_auth_base" placeholder="https://xiaohuanxiong.com/api/web/auth/v1"></label>
+              <label class="fld"><span class="lb">小浣熊 Points 基址</span><input name="xhx_points_base" placeholder="https://xiaohuanxiong.com/api/web/points/v1"></label>
+            </div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">小浣熊 Origin</span><input name="xhx_origin" placeholder="https://xiaohuanxiong.com"></label>
+              <label class="fld"><span class="lb">小浣熊单号最大在途</span><input name="xhx_max_in_flight" type="number" min="1" placeholder="3"></label>
+              <div class="switch"><span class="lb">小浣熊 chat 带 Device-ID</span><input type="checkbox" name="xhx_chat_send_device_id"></div>
+            </div>
+            <div class="hint">小浣熊的 auth/state 默认独立在 ./auths/xhx 与 ./data/xhx-state.json；修改端口级的 auth_dir/state_file 需手改 config.json。公共超时、prompt、日志、定时任务与 WorkBuddy 共用上面的设置。</div>
             <div class="hint" style="margin-top:10px">Upstash Redis 镜像、凭证目录与状态文件路径需手工编辑配置文件（判为重启项）。</div>
           </div>
         </div>

@@ -129,5 +129,26 @@
     "enabled": true,
     "ttl": "30m",
     "gc_interval": "5m"
+  },
+  "xiaohuanxiong": {
+    "enabled": true,
+    "auth_dir": "./auths/xhx",
+    "state_file": "./data/xhx-state.json",
+    "default_model": "",
+    "model_prefix": "xhx:",
+    "include_upstream_hidden": true,
+    "upstream": {
+      "llm_base": "",
+      "auth_base": "",
+      "points_base": "",
+      "origin": "",
+      "client_version": ""
+    },
+    "pool": {
+      "max_in_flight": 3
+    },
+    "device": {
+      "chat_send_device_id": false
+    }
   }
 }
