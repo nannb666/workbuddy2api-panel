@@ -26,12 +26,6 @@ type Snapshot struct {
 	// PreferredRealm 裸模型名的首选域（pool.preferred_realm）："cn"/"global"。
 	// 空串按 "cn" 解释（与 config.normalize 的兜底一致）。热改安全。
 	PreferredRealm string
-	// PreferredSources 裸名来源优先级（cn/global/xhx 任意顺序）。
-	PreferredSources []string
-	// XHXStripSN 小浣熊模型 ID 是否去掉 sn- 前缀显示/匹配。
-	XHXStripSN bool
-	// ModelMapping 请求模型名→上游模型名（实时生效）。
-	ModelMapping map[string]string
 	// PromptMode / PromptText 提示词模式与文本（custom/append 使用）。
 	PromptMode string
 	PromptText string

@@ -15,7 +15,6 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
-	xhxauth "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/auth"
 )
 
 // cockpitAccount 映射 cockpit tools 导出格式的单个账号。
@@ -42,19 +41,8 @@ type cockpitAccount struct {
 // importEntry 是解析完成、尚未落盘的账号。
 type importEntry struct {
 	auth  *auth.Auth
-	realm string        // cn / global
-	file  string        // 来源文件名（错误定位）
-	xhx   *xhxauth.Auth // 非 nil = 小浣熊 agent2api-account 格式
-}
-
-func (e importEntry) uid() string {
-	if e.xhx != nil {
-		return e.xhx.UID
-	}
-	if e.auth != nil {
-		return e.auth.UID
-	}
-	return ""
+	realm string // cn / global
+	file  string // 来源文件名（错误定位）
 }
 
 // importJob 一批导入任务的状态（进程内单例，前端轮询读快照）。
@@ -203,17 +191,13 @@ func (p *Panel) runImportJob(job *importJob, entries []importEntry) {
 
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		uid := e.uid()
+		uid := e.auth.UID
 		job.mu.Lock()
 		job.Current = e.file + " / " + uid
 		job.mu.Unlock()
 
 		// 按 UID 去重：批内重复 / 池里已存在都跳过。
-		exists := p.cfg.Pool.AuthByUID(uid) != nil
-		if e.xhx != nil && p.cfg.XHXPool != nil {
-			exists = p.cfg.XHXPool.AuthByUID(uid) != nil
-		}
-		if seen[uid] || exists {
+		if seen[uid] || p.cfg.Pool.AuthByUID(uid) != nil {
 			job.mu.Lock()
 			job.Finished++
 			job.Skipped++
@@ -281,13 +265,6 @@ func parseImportItem(raw json.RawMessage) (importEntry, error) {
 		return importEntry{}, fmt.Errorf("not a JSON object")
 	}
 	// 插件 OAuth 嵌套形 / 扁平形：交给 auth.Parse（解析规则与 auths/ 目录一致）。
-	if fraw, ok := probe["format"]; ok {
-		var f string
-		_ = json.Unmarshal(fraw, &f)
-		if f == "agent2api-account" {
-			return parseXHXAgent2APIAccount(raw)
-		}
-	}
 	if _, ok := probe["auth"]; ok {
 		return parseOAuthAuth(raw)
 	}
@@ -374,9 +351,6 @@ func parseCockpitAccount(raw []byte) (importEntry, error) {
 
 // importOne 落盘并接入号池，随后执行与 cockpit 导入一致的自动动作。
 func (p *Panel) importOne(e importEntry) error {
-	if e.xhx != nil {
-		return p.importXHXOne(e)
-	}
 	a := e.auth
 	dir := p.AuthDir()
 	a.FilePath = filepath.Join(dir, fmt.Sprintf("workbuddy-%s.json", a.UID))
@@ -444,86 +418,4 @@ func validImportUID(uid string) bool {
 		}
 	}
 	return true
-}
-
-// parseXHXAgent2APIAccount 解析 agent2api-account 格式（小浣熊插件/浏览器扩展导出）。
-// 形如: {format:"agent2api-account", accessToken, expiresAt(ms), name,
-// pluginPublic:{uid,userId}, pluginSecret:{accessToken,refreshToken,expiresAt}}。
-func parseXHXAgent2APIAccount(raw []byte) (importEntry, error) {
-	var v struct {
-		Format       string `json:"format"`
-		AccessToken  string `json:"accessToken"`
-		ExpiresAt    int64  `json:"expiresAt"`
-		Name         string `json:"name"`
-		PluginPublic struct {
-			UID    string `json:"uid"`
-			UserID string `json:"userId"`
-			Name   string `json:"name"`
-		} `json:"pluginPublic"`
-		PluginSecret struct {
-			AccessToken  string `json:"accessToken"`
-			RefreshToken string `json:"refreshToken"`
-			ExpiresAt    int64  `json:"expiresAt"`
-			UserID       string `json:"userId"`
-			Name         string `json:"name"`
-		} `json:"pluginSecret"`
-	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return importEntry{}, fmt.Errorf("invalid xhx agent2api account: %w", err)
-	}
-	access := strings.TrimSpace(v.AccessToken)
-	if access == "" {
-		access = strings.TrimSpace(v.PluginSecret.AccessToken)
-	}
-	if access == "" {
-		return importEntry{}, fmt.Errorf("missing accessToken")
-	}
-	uid := strings.TrimSpace(v.PluginPublic.UserID)
-	if uid == "" {
-		uid = strings.TrimSpace(v.PluginSecret.UserID)
-	}
-	if uid == "" {
-		uid = xhxauth.JWTUserID(access)
-	}
-	if uid == "" {
-		return importEntry{}, fmt.Errorf("missing xhx user id")
-	}
-	exp := v.ExpiresAt
-	if exp == 0 {
-		exp = v.PluginSecret.ExpiresAt
-	}
-	if exp == 0 {
-		exp = xhxauth.JWTExpiry(access)
-	}
-	name := strings.TrimSpace(v.Name)
-	if name == "" {
-		name = strings.TrimSpace(v.PluginPublic.Name)
-	}
-	if name == "" {
-		name = strings.TrimSpace(v.PluginSecret.Name)
-	}
-	return importEntry{xhx: &xhxauth.Auth{Data: xhxauth.Data{
-		AccessToken:  access,
-		RefreshToken: strings.TrimSpace(v.PluginSecret.RefreshToken),
-		ExpiresAt:    exp,
-		UID:          uid,
-		Nickname:     name,
-	}}, realm: "cn"}, nil
-}
-
-// importXHXOne 落盘小浣熊账号并加入 xhx 独立池。
-func (p *Panel) importXHXOne(e importEntry) error {
-	if p.cfg.XHXPool == nil || p.cfg.XHXUpstream == nil {
-		return fmt.Errorf("小浣熊 provider 未启用")
-	}
-	a := e.xhx
-	if a == nil || a.UID == "" {
-		return fmt.Errorf("invalid xhx account")
-	}
-	a.FilePath = filepath.Join(p.cfg.XHXAuthDir, xhxauth.FileNameFor(a.UID))
-	if err := a.SaveAtomic(); err != nil {
-		return fmt.Errorf("save xhx auth: %w", err)
-	}
-	p.cfg.XHXPool.Add(a)
-	return nil
 }

@@ -84,14 +84,7 @@
     "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 白名单，空=不启用。",
     "hidden": [],
     "allowed": [],
-    "bare_ids": false,
-    "xhx_strip_sn": false,
-    "preferred_sources": [
-      "cn",
-      "global",
-      "xhx"
-    ],
-    "model_mapping": {}
+    "bare_ids": false
   },
   "prompt": {
     "mode": "passthrough",
@@ -136,21 +129,5 @@
     "enabled": true,
     "ttl": "30m",
     "gc_interval": "5m"
-  },
-  "xiaohuanxiong": {
-    "enabled": true,
-    "auth_dir": "./auths/xhx",
-    "state_file": "./data/xhx-state.json",
-    "default_model": "",
-    "upstream": {
-      "llm_base": "",
-      "auth_base": "",
-      "points_base": "",
-      "origin": "",
-      "client_version": ""
-    },
-    "device": {
-      "chat_send_device_id": false
-    }
   }
 }

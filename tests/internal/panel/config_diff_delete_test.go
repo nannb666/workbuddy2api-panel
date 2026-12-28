@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestAppJSDiffConfigDeletesRemovedKeys 验证配置表单删除行后生成的 payload
+// TestAppJSDiffConfigDeletesRemovedKeys 验证配置表单删除对象子键后生成的 payload
 // 用 null 标出被删除的键，避免后端深合并把旧值留回来。
 func TestAppJSDiffConfigDeletesRemovedKeys(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -23,8 +23,8 @@ if (start < 0 || end < 0) throw new Error('diffConfigValue region not found');
 const ctx = { JSON };
 vm.createContext(ctx);
 vm.runInContext(src.slice(start, end) + '\nthis.diffConfigValue = diffConfigValue;', ctx);
-const base = { models: { model_mapping: { a: 'm1', b: 'm2' }, bare_ids: true }, api_key: 'k' };
-const cur = { models: { model_mapping: { b: 'm2' }, bare_ids: true }, api_key: 'k' };
+const base = { custom: { a: 'm1', b: 'm2' }, keep: 'x' };
+const cur = { custom: { b: 'm2' }, keep: 'x' };
 process.stdout.write(JSON.stringify(ctx.diffConfigValue(cur, base)));`
 	f, err := os.CreateTemp(t.TempDir(), "cfgdiff-*.cjs")
 	if err != nil {
@@ -38,7 +38,7 @@ process.stdout.write(JSON.stringify(ctx.diffConfigValue(cur, base)));`
 	if err != nil {
 		t.Fatalf("diffConfigValue node test failed: %v\n%s", err, out)
 	}
-	want := `{"models":{"model_mapping":{"a":null}}}`
+	want := `{"custom":{"a":null}}`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("diff=%s want %s", strings.TrimSpace(string(out)), want)
 	}

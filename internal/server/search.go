@@ -67,7 +67,7 @@ func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, m
 		}
 		tried[acct.UID] = true
 		// 并发租约：与 chat 共用同一名额池。搜索也是真实上游调用，不占名额会让
-		// 搜索流量绕过并发上限。
+		// 搜索流量绕过 MaxInFlight 限流。
 		if !h.cfg.Pool.Acquire(acct.UID) {
 			if !rotateBackoff(i, ctx) {
 				break

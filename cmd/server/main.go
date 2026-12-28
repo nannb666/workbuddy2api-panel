@@ -38,7 +38,7 @@ import (
 )
 
 // appVersion 网关版本（本项目 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.19.5-panel"
+const appVersion = "1.18.7-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -298,9 +298,6 @@ func main() {
 		HiddenModels:           livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
 		BareModelIDs:           cfg.Models.BareIDs,
 		PreferredRealm:         cfg.Pool.PreferredRealm,
-		PreferredSources:       cfg.Models.PreferredSources,
-		XHXStripSN:             cfg.Models.XHXStripSN,
-		ModelMapping:           cfg.Models.ModelMapping,
 		PromptMode:             cfg.Prompt.Mode,
 		PromptText:             cfg.PromptText,
 		PromptFallback:         cfg.Prompt.Fallback,
@@ -456,23 +453,6 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	// 小浣熊第二 provider：平行栈，独立 auth/state/pool；同端口由 ProviderRouter 分流。
-	xhxrt, err := newXHXRuntime(cfg)
-	if err != nil {
-		log.Fatalf("xhx runtime: %v", err)
-	}
-	var rootHandler http.Handler = h
-	if xhxrt != nil {
-		rootHandler = &server.ProviderRouter{Main: h, XHX: xhxrt.handler, XHXPrefix: "xhx:"}
-		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage, xhxrt.reqlog, xhxrt.session)
-		defer xhxrt.session.Stop()
-		defer xhxrt.usage.Stop()
-		defer xhxrt.reqlog.Close()
-		go xhxrt.scheduler.Run(ctx)
-		go xhxrt.scheduler.CatchUp()
-	}
-
 	// 后台任务作业：状态与 state 同目录，重启恢复未完成作业。
 	if err := pn.StartTaskJobs(ctx, stateSibling(cfg.StateFile, "task-jobs.json")); err != nil {
 		p.Flush()
@@ -507,7 +487,7 @@ func main() {
 	}()
 
 	log.Printf("workbuddy2api listening on %s (api_key=%v)，管理面板 http://127.0.0.1%s/panel/", cfg.Listen, cfg.APIKey != "", panelListenPath(cfg.Listen))
-	if err := srvRunner.Start(rootHandler, cfg); err != nil {
+	if err := srvRunner.Start(h, cfg); err != nil {
 		log.Fatalf("http: %v", err)
 	}
 	<-ctx.Done()
@@ -654,9 +634,6 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		HiddenModels:           livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
 		BareModelIDs:           newCfg.Models.BareIDs,
 		PreferredRealm:         newCfg.Pool.PreferredRealm,
-		PreferredSources:       newCfg.Models.PreferredSources,
-		XHXStripSN:             newCfg.Models.XHXStripSN,
-		ModelMapping:           newCfg.Models.ModelMapping,
 		PromptMode:             newCfg.Prompt.Mode,
 		PromptText:             newCfg.PromptText,
 		PromptFallback:         newCfg.Prompt.Fallback,
@@ -787,17 +764,6 @@ func restartRequiredFields(oldCfg, newCfg *Config) []string {
 	if oldCfg.Upstream.BlockedDumpDir != newCfg.Upstream.BlockedDumpDir {
 		out = append(out, "upstream.blocked_dump_dir")
 	}
-	// 小浣熊配置：仅 enabled / auth_dir / state_file 装配期读取，改了需重启；
-	// 其余（default_model、upstream、device）可热生效，不误报重启。
-	if oldCfg.Xiaohuanxiong.Enabled != newCfg.Xiaohuanxiong.Enabled {
-		out = append(out, "xiaohuanxiong.enabled")
-	}
-	if oldCfg.Xiaohuanxiong.AuthDir != newCfg.Xiaohuanxiong.AuthDir {
-		out = append(out, "xiaohuanxiong.auth_dir")
-	}
-	if oldCfg.Xiaohuanxiong.StateFile != newCfg.Xiaohuanxiong.StateFile {
-		out = append(out, "xiaohuanxiong.state_file")
-	}
 	return out
 }
 
@@ -805,7 +771,7 @@ func restartRequiredFields(oldCfg, newCfg *Config) []string {
 // 对嵌套对象逐键覆盖而不是整体替换：面板表单只提交它管理的键，
 // 未提交的兄弟键（含用户手写的未知键）保持原样。
 // incoming 的 null 表示「显式删除这个键」（前端 diffConfigValue 对删行生成），
-// 以便模型映射等对象型配置能真正删掉旧条目；普通表单不会下发 null。
+// 以便对象型配置能真正删掉旧条目；普通表单不会下发 null。
 func mergeConfigMaps(cur, incoming map[string]any) map[string]any {
 	for k, v := range incoming {
 		if v == nil {
