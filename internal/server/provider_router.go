@@ -92,11 +92,12 @@ func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
 			m["owned_by"] = "xiaohuanxiong"
 			wer = append(wer, m)
 		}
+		wer = addModelAliases(wer, live)
 		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": wer})
 		return
 	}
 	// 裸 ID 模式：先选首选来源，再用另一个来源补独有模型，同名去重。
-	if p.sourceBeforeXHX(live) == false {
+	if p.sourceBeforeXHX(live) {
 		out := make([]map[string]any, 0, len(wer)+len(xer))
 		seen := map[string]bool{}
 		for _, m := range xer {
@@ -113,6 +114,7 @@ func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
 				out = append(out, m)
 			}
 		}
+		out = addModelAliases(out, live)
 		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": out})
 		return
 	}
@@ -132,7 +134,48 @@ func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
 			seen[id] = true
 		}
 	}
+	wer = addModelAliases(wer, live)
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": wer})
+}
+
+// addModelAliases 把 models.model_mapping 的别名补进 /v1/models（复制目标的展示字段）。
+func addModelAliases(out []map[string]any, live livecfg.Snapshot) []map[string]any {
+	if len(live.ModelMapping) == 0 {
+		return out
+	}
+	byID := map[string]map[string]any{}
+	seen := map[string]bool{}
+	for _, m := range out {
+		if id, _ := m["id"].(string); id != "" {
+			seen[id] = true
+			byID[id] = m
+		}
+	}
+	for from, to := range live.ModelMapping {
+		if from == "" || seen[from] {
+			continue
+		}
+		to = strings.TrimSpace(strings.Split(to, "|")[0])
+		to = strings.TrimPrefix(to, "xhx:")
+		to = strings.TrimPrefix(to, "cn:")
+		to = strings.TrimPrefix(to, "global:")
+		if src := byID[to]; src != nil {
+			cp := map[string]any{}
+			for k, v := range src {
+				cp[k] = v
+			}
+			cp["id"] = from
+			if _, ok := cp["owned_by"]; !ok {
+				cp["owned_by"] = "model-mapping"
+			}
+			out = append(out, cp)
+			seen[from] = true
+		} else {
+			out = append(out, map[string]any{"id": from, "object": "model", "owned_by": "model-mapping"})
+			seen[from] = true
+		}
+	}
+	return out
 }
 
 // pickBareSource 按 models.preferred_sources 的顺序选一个能服务该裸模型名的来源。
