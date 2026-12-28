@@ -11,6 +11,7 @@ import (
 
 	xhxauth "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/auth"
 	xhxpool "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/pool"
+	xhxreqlog "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/reqlog"
 	xhxscheduler "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/scheduler"
 	xhxserver "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/server"
 	xhxupstream "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/upstream"
@@ -18,8 +19,8 @@ import (
 )
 
 // SetXHXRuntime 注入小浣熊运行态并注册其面板路由（在 Panel.New 之后、服务启动之前调用）。
-func (p *Panel) SetXHXRuntime(pool *xhxpool.Pool, up *xhxupstream.Client, sch *xhxscheduler.Scheduler, h *xhxserver.Handler, authDir string, usage *xhxusage.Recorder) {
-	p.cfg.XHXPool, p.cfg.XHXUpstream, p.cfg.XHXScheduler, p.cfg.XHXHandler, p.cfg.XHXAuthDir, p.cfg.XHXUsage = pool, up, sch, h, authDir, usage
+func (p *Panel) SetXHXRuntime(pool *xhxpool.Pool, up *xhxupstream.Client, sch *xhxscheduler.Scheduler, h *xhxserver.Handler, authDir string, usage *xhxusage.Recorder, rlog *xhxreqlog.Recorder) {
+	p.cfg.XHXPool, p.cfg.XHXUpstream, p.cfg.XHXScheduler, p.cfg.XHXHandler, p.cfg.XHXAuthDir, p.cfg.XHXUsage, p.cfg.XHXRequestLog = pool, up, sch, h, authDir, usage, rlog
 	p.mux.HandleFunc("GET /panel/api/xhx/overview", p.withAuth(p.xhxOverview))
 	p.mux.HandleFunc("GET /panel/api/xhx/models", p.withAuth(p.xhxModels))
 	p.mux.HandleFunc("POST /panel/api/xhx/accounts/import", p.withAuth(p.xhxAccountImport))

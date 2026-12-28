@@ -1685,10 +1685,10 @@ func TestStatusExposesRuntimeFields(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	p.SetDefaultConcurrency(2)
-	p.Acquire("u1") // in_flight=1
+	p.Acquire("u1") // 并发=1
 	st, _ := p.Status("u1")
 	if st.Concurrency != 1 {
-		t.Errorf("in_flight=%d want 1", st.Concurrency)
+		t.Errorf("并发=%d want 1", st.Concurrency)
 	}
 	p.SetBreaker(2, time.Hour, 2*time.Hour)
 	p.NoteError("u1") // breaker_fails=1

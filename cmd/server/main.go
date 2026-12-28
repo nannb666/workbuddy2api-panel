@@ -462,7 +462,7 @@ func main() {
 	var rootHandler http.Handler = h
 	if xhxrt != nil {
 		rootHandler = &server.ProviderRouter{Main: h, XHX: xhxrt.handler, XHXPrefix: "xhx:"}
-		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage)
+		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage, xhxrt.reqlog)
 		defer xhxrt.session.Stop()
 		defer xhxrt.usage.Stop()
 		defer xhxrt.reqlog.Close()
