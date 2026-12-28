@@ -49,7 +49,7 @@ func (p *ProviderRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(body, &peek)
 			model := strings.TrimSpace(peek.Model)
 			if mapped := strings.TrimSpace(live.ModelMapping[model]); mapped != "" {
-				model = mapped // 模型映射：请求名 → 上游模型名（可带 cn:/global:/xhx:）
+				model = p.pickMappedModel(mapped, live) // 模型映射：请求名 → 上游模型名（可带 cn:/global:/xhx:，| 多候选按来源优先级）
 			}
 			toXHX := false
 			if strings.HasPrefix(model, p.XHXPrefix) {
@@ -179,6 +179,36 @@ func addModelAliases(out []map[string]any, live livecfg.Snapshot) []map[string]a
 }
 
 // pickBareSource 按 models.preferred_sources 的顺序选一个能服务该裸模型名的来源。
+// pickMappedModel 解析模型映射值；`a|cn:b` 表示按 preferred_sources 顺序挑首个可服务候选。
+func (p *ProviderRouter) pickMappedModel(mapped string, live livecfg.Snapshot) string {
+	parts := strings.Split(mapped, "|")
+	if len(parts) == 1 {
+		return strings.TrimSpace(mapped)
+	}
+	for _, src := range p.preferredSourceOrder(live) {
+		for _, raw := range parts {
+			c := strings.TrimSpace(raw)
+			switch src {
+			case "xhx":
+				if strings.HasPrefix(c, "xhx:") && p.XHX.HasModel(strings.TrimPrefix(c, "xhx:")) {
+					return c
+				}
+				if !strings.Contains(c, ":") && p.XHX.HasModel(c) {
+					return c
+				}
+			case "cn", "global":
+				if strings.HasPrefix(c, src+":") && p.wbHasModelRealm(src, strings.TrimPrefix(c, src+":")) {
+					return c
+				}
+				if !strings.Contains(c, ":") && p.wbHasModelRealm(src, c) {
+					return c
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(parts[0])
+}
+
 func (p *ProviderRouter) pickBareSource(model string, live livecfg.Snapshot) bool {
 	for _, src := range p.preferredSourceOrder(live) {
 		switch src {
