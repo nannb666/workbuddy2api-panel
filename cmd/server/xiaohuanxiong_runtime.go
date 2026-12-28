@@ -74,6 +74,9 @@ func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
 		PromptText:            cfg.PromptText,
 		IncludeUpstreamHidden: x.IncludeHidden,
 		Session:               sess,
+		Usage:                 rec,
+		RequestLog:            rlog,
+		RequestClientInfo:     cfg.Logging.RequestClientInfo,
 	})
 	return &xhxRuntime{pool: p, upstream: up, handler: h, scheduler: sch, session: sess, usage: rec, reqlog: rlog}, nil
 }
