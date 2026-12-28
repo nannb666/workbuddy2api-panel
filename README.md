@@ -50,7 +50,7 @@
 > | **11140 停手保护开关** | 新增 `upstream.restriction_continue`（默认 `false` = 保护开启），面板「配置 → 上游与高级」可勾选，热生效。默认：命中 403/11140 立即禁用该号并停止本次请求轮换，短窗内 ≥2 个号命中还会全池暂停（`restriction_hold_seconds`）防设备/出口级连坐；勾选后「11140 继续」：命中号仍禁用，但本次请求继续轮换试下一个号，连坐暂停门整体停用（不记窗口、不触发、已有暂停也不拦截）。 |
 > | **模型锁池卡片位置** | 新增 `panel.model_locks_position`（默认 `bottom` = 原位置/账号池表格下方），面板「配置 → 服务」下拉可选 `after_expiry` = 整个「模型锁池」卡片移动到「积分到期提醒」卡片正下方。全局生效（所有浏览器一致），保存后立即移动 DOM，无需重启；老配置缺字段零回归。 |
 > | **请求管线增强** | 出站模型剥 realm 前缀；目录 `max_output_tokens` 补缺省额度；字符串 `stop` 归一化为数组；`prompt.keep_recent_rounds` 历史裁剪；思考档位输出预算下限；工具描述脱敏；`prompt_cache_key` 改为 UUID v4 形态；补会话轮级字段；chat body gzip 与 RPC gzip/deflate/br 解码。 |
-> | **新增协议端点** | 新增 `/v1/embeddings`、`/v1/fetch`、`/v1/search`、`/v1/images/*`、`/v1/videos*`、`/mcp`；`/v1/responses` 与 `/v1/messages` 按需求不实现。 |
+> | **新增协议端点** | 新增 `/v1/fetch`、`/v1/search`；`/v1/responses` 与 `/v1/messages` 按需求不实现。 |
 > | **taskjobs 持久化** | 账号后台任务写入 `task-jobs.json`，重启恢复 interrupted 作业；任务中心新增作业列表与启动接口，支持 202 + 轮询。 |
 > | **代理链式拨号修复** | 修复 HTTP(S) 池代理承载明文 HTTP 目标时 `DialContext` 绕过总代理链式拨号的问题。 |
 > | **编译恢复** | 补齐 `internal/server/continue.go`、`internal/upstream/output_budget.go` 等缺失依赖，修复半合并导致的编译失败。 |

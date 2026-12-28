@@ -699,14 +699,6 @@ func TestConfigFormMatchesCFGMap(t *testing.T) {
 			t.Errorf("CFG_MAP 键 %q 在配置表单里没有对应控件", m[1])
 		}
 	}
-
-	// 3) 明确断言这一个键：后端有配置项、README 说面板可改，UI 不能少。
-	if !strings.Contains(js, "request_client_info: ['logging', 'request_client_info']") {
-		t.Error("CFG_MAP 缺 request_client_info 条目")
-	}
-	if !names["request_client_info"] {
-		t.Error("配置表单缺「记录调用来源」开关（logging.request_client_info）")
-	}
 }
 
 // 同到期时间按面额降序；其余未用完包与零/负余额包分别聚合。
@@ -1404,7 +1396,7 @@ func TestPanelProxyAndFoldWiring(t *testing.T) {
 	}
 }
 
-// 用实际表单函数验证地区策略回填、独立提交以及清空账号顺序。
+// 用实际表单函数验证地区策略回填与独立提交（账号顺序配置已删除）。
 func TestRegionSchedulingFormRoundTrip(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -1414,11 +1406,11 @@ func TestRegionSchedulingFormRoundTrip(t *testing.T) {
  const src=fs.readFileSync(process.argv[2],'utf8');
  const html=fs.readFileSync('index.html','utf8');
  const elements={};
- for(const name of ['strategy_domestic','strategy_international','domestic_account_order','international_account_order']) {
+ for(const name of ['strategy_domestic','strategy_international']) {
    assert(html.includes('name="'+name+'"'), 'missing form field '+name);
-   elements[name]={type:name.startsWith('strategy_')?'select-one':'text',value:''};
+   elements[name]={type:'select-one',value:''};
  }
- const cfg={pool:{strategy:{domestic:'round_robin',international:'sequential_exhaust'},account_order:{domestic:['c','a'],international:['y','x']}}};
+ const cfg={pool:{strategy:{domestic:'round_robin',international:'sequential_exhaust'}}};
  const nodes={cfgForm:{elements},cfgPath:{},cfgNote:{}};
  const ctx={cfgLoaded:null,api:async()=>({config:cfg}),$:id=>nodes[id],markDurationFields(){},toast(message){throw Error(message)}};
  vm.createContext(ctx);
@@ -1427,14 +1419,10 @@ func TestRegionSchedulingFormRoundTrip(t *testing.T) {
    await ctx.loadConfig();
    assert.equal(elements.strategy_domestic.value,'round_robin');
    assert.equal(elements.strategy_international.value,'sequential_exhaust');
-   assert.equal(elements.domestic_account_order.value,'c, a');
    elements.strategy_domestic.value='weighted_random';
-   elements.international_account_order.value='';
    const result=ctx.collectConfig();
    assert.equal(result.pool.strategy.domestic,'weighted_random');
    assert.equal(result.pool.strategy.international,'sequential_exhaust');
-   assert.equal(JSON.stringify(result.pool.account_order.domestic),'["c","a"]');
-   assert.equal(JSON.stringify(result.pool.account_order.international),'[]');
    delete cfg.pool.strategy; await ctx.loadConfig();
    assert.equal(elements.strategy_domestic.value,'weighted_random');
    assert.equal(elements.strategy_international.value,'weighted_random');
@@ -1514,4 +1502,3 @@ process.stdout.write(JSON.stringify({
 			strings.TrimSpace(string(out)), want)
 	}
 }
-

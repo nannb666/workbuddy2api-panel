@@ -2191,41 +2191,26 @@ $('btnLogPin').onclick = () => {
 const CFG_MAP = {
   strategy_domestic: ['pool', 'strategy', 'domestic'],
   strategy_international: ['pool', 'strategy', 'international'],
-  domestic_account_order: ['pool', 'account_order', 'domestic'],
-  international_account_order: ['pool', 'account_order', 'international'],
   listen: ['listen'], api_key: ['api_key'],
   package_detail_limit: ['panel', 'package_detail_limit'],
   model_locks_position: ['panel', 'model_locks_position'],
-  checkin_hours: ['schedule', 'checkin_hours'], checkin_enabled: ['schedule', 'checkin_enabled'], growth_hours: ['schedule', 'growth_hours'], growth_enabled: ['schedule', 'growth_enabled'],
+  checkin_hours: ['schedule', 'checkin_hours'], checkin_enabled: ['schedule', 'checkin_enabled'],
   keepalive_hours: ['schedule', 'keepalive_hours'], keepalive_enabled: ['schedule', 'keepalive_enabled'],
-  blackcat_hours: ['schedule', 'blackcat_hours'], blackcat_enabled: ['schedule', 'blackcat_enabled'],
-  balance_refresh_enabled: ['schedule', 'balance_refresh_enabled'], balance_refresh_minutes: ['schedule', 'balance_refresh_minutes'],
-  task_sweep_enabled: ['schedule', 'task_sweep_enabled'], task_sweep_minutes: ['schedule', 'task_sweep_minutes'],
+  task_slot_jitter: ['schedule', 'task_slot_jitter'], task_kind_stagger: ['schedule', 'task_kind_stagger'],
+  task_account_delay: ['schedule', 'task_account_delay'], task_account_jitter: ['schedule', 'task_account_jitter'],
   include_disabled_in_tasks: ['schedule', 'include_disabled_in_tasks'],
   concurrency_wait_timeout: ['pool', 'concurrency_wait_timeout'], concurrency_wait_queue: ['pool', 'concurrency_wait_queue'],
   keep_recent_rounds: ['prompt', 'keep_recent_rounds'],
-  embeddings_enabled: ['features', 'embeddings_enabled'],
-  watermark_strip_enabled: ['features', 'watermark_strip_enabled'],
-  breaker_threshold: ['pool', 'breaker_threshold'],
-  degrade_threshold: ['pool', 'degrade_threshold'], degrade_cooldown: ['pool', 'degrade_cooldown'],
-  degrade_cooldown_max: ['pool', 'degrade_cooldown_max'],
-  cost_explore_interval: ['pool', 'cost_explore_interval'],
   credit_floor: ['pool', 'credit_floor'],
   models_bare_ids: ['models', 'bare_ids'],
   preferred_realm: ['pool', 'preferred_realm'],
   cross_domain_fallback: ['pool', 'cross_domain_fallback'],
-  expiring_soon: ['pool', 'expiring_soon'],
-  soft_rate: ['cooldown', 'soft_rate'], soft_rate_max: ['cooldown', 'soft_rate_max'],
-  breaker_cooldown: ['pool', 'breaker_cooldown'], breaker_cooldown_max: ['pool', 'breaker_cooldown_max'],
-  idle_weight_per_hour: ['pool', 'idle_weight_per_hour'], idle_weight_max: ['pool', 'idle_weight_max'],
   ttl: ['session_sticky', 'ttl'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'], prompt_fallback: ['prompt', 'fallback'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
-  request_client_info: ['logging', 'request_client_info'],
-  request_archive_context: ['logging', 'request_archive_context'],
   restriction_continue: ['upstream', 'restriction_continue'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
@@ -2341,8 +2326,7 @@ function collectConfig() {
     else {
       const raw = el.value.trim();
       // 覆盖型字段空串照发（见 CLEARABLE_CFG）；其余空 = 不下发。
-      if (name.endsWith('_account_order')) v = raw.split(/[,，\s]+/).filter(Boolean);
-      else if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
+      if (raw === '') v = CLEARABLE_CFG.has(name) ? '' : undefined;
       else if (name.endsWith('_hours')) v = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
       else v = raw;
     }
@@ -2381,8 +2365,8 @@ function restartFieldLabel(k) { return RESTART_FIELD_LABEL[k] || k; }
    config.go normalize() 的 time.ParseDuration 同口径，脏值在前端就地标红，
    不再等到保存被拒。 */
 const DURATION_RE = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
-const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
-  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'expiring_soon', 'ttl', 'concurrency_wait_timeout'];
+const DURATION_FIELDS = ['ttl', 'concurrency_wait_timeout', 'task_slot_jitter', 'task_kind_stagger',
+  'task_account_delay', 'task_account_jitter'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
   const el = $('cfgForm').elements[name];
@@ -3342,6 +3326,11 @@ $('btnVcRefresh').onclick = loadSchoolVouchers;
    （running=false 但 seq 停在旧值）不再回写视图——否则扫描结果 3 秒后被上一轮
    队列状态覆盖。 */
 let queueTimer = null, lastQueueSeq = 0;
+let taskSelected = new Set();
+function taskSyncSelected() {
+  const b = $('btnRunSelected');
+  if (b) b.disabled = taskSelected.size === 0;
+}
 const GROWTH_TITLES = {}; // code → 展示名（扫描时从任务列表带出）
 $('btnScanAll').onclick = async () => {
   const b = $('btnScanAll');
@@ -3351,9 +3340,21 @@ $('btnScanAll').onclick = async () => {
   b.disabled = true; b.textContent = '扫描中…';
   try {
     const d = await api('tasks/scan_all', { method: 'POST' });
+    taskSelected = new Set(); taskSyncSelected();
     renderQueue(groupItems(d), null, '没有待办任务 🎉', '全部账号的成长任务与开学季活动都已完成，明日再来。');
   } catch (e) { toast(e.message, 'err'); }
-  finally { b.disabled = false; b.textContent = '扫描待办'; }
+  finally { b.disabled = false; b.textContent = '一键扫描'; }
+};
+// 执行所选：只给勾选的账号各塞一个"全部"任务队列项。
+$('btnRunSelected').onclick = async () => {
+  if (!taskSelected.size) { toast('请先勾选账号', 'warn'); return; }
+  const b = $('btnRunSelected'); b.disabled = true; b.textContent = '入队中…';
+  try {
+    const r = await api('tasks/queues/enqueue_selected', { method: 'POST', body: JSON.stringify({ uids: Array.from(taskSelected) }) });
+    toast('已入队 ' + (r.queued || 0) + ' 个账号' + (r.skipped ? '，跳过 ' + r.skipped + ' 个' : ''), 'ok');
+    loadTaskQueues();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { b.textContent = '执行所选'; taskSyncSelected(); }
 };
 // 执行全部待办 = 给每个账号的任务队列各塞一个"全部"，账号内串行、账号间按并发跑。
 $('btnRunQueue').onclick = async () => {
@@ -3364,7 +3365,21 @@ $('btnRunQueue').onclick = async () => {
     toast('已入队 ' + (r.queued || 0) + ' 个账号' + (r.skipped ? '，跳过 ' + r.skipped + ' 个' : ''), 'ok');
     loadTaskQueues();
   } catch (e) { toast(e.message, 'err'); }
-  finally { b.disabled = false; b.textContent = '执行全部待办'; }
+  finally { b.disabled = false; b.textContent = '执行全部'; }
+};
+if ($('btnTaskBalanceAll')) $('btnTaskBalanceAll').onclick = async () => {
+  try { await api('balance_all', { method: 'POST' }); toast('已开始刷新全部余额', 'ok'); } catch (e) { toast(e.message, 'err'); }
+};
+if ($('btnTaskSweep')) $('btnTaskSweep').onclick = async () => {
+  const b = $('btnTaskSweep'); b.disabled = true; b.textContent = '清扫中…';
+  try {
+    const r = await api('tasks/sweep', { method: 'POST' });
+    toast('补领清扫完成：领奖 ' + (r.claimed || 0) + ' 项' + (r.credits ? '，+' + r.credits + ' 分' : ''), 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { b.disabled = false; b.textContent = '补领清扫'; }
+};
+if ($('btnTaskBlackcat')) $('btnTaskBlackcat').onclick = async () => {
+  try { await api('tasks/blackcat', { method: 'POST' }); toast('夜猫子补足已启动（仅窗口内生效）', 'ok'); } catch (e) { toast(e.message, 'err'); }
 };
 
 /* ── 账号任务队列（任务中心汇总） ─────────────────────────────── */
@@ -3384,10 +3399,12 @@ async function loadTaskQueues() {
       const last = (q.items && q.items.length) ? q.items[q.items.length - 1] : null;
       const st = q.running ? ['warn', '执行中'] : (q.pending ? ['mute', '排队中'] : ['ok', '空闲']);
       const lastTxt = last ? ((TQ_TAG[last.status] || ['mute', last.status])[1] + ' · ' + last.label + (last.message ? '：' + last.message : '')) : '—';
+      const items = q.items || [], fin = items.filter(it => it.status === 'done' || it.status === 'error' || it.status === 'skipped').length;
+      const pct = items.length ? Math.round(fin * 100 / items.length) : 0;
       return '<tr><td class="who"><div class="nm">' + esc(q.nickname || String(q.uid).slice(0, 8)) + '</div><div class="id">' + esc(String(q.uid).slice(0, 16)) + '</div></td>' +
         '<td><span class="tag ' + st[0] + '">' + st[1] + '</span></td>' +
         '<td class="num">' + (q.pending || 0) + '</td>' +
-        '<td>' + esc(lastTxt) + '</td>' +
+        '<td>' + esc(lastTxt) + '<div class="bar" title="进度 ' + fin + ' / ' + items.length + '"><i style="width:' + pct + '%"></i></div></td>' +
         '<td class="num" style="color:var(--ink-3)">' + ago(q.updated_at) + '</td></tr>';
     }).join('');
   } catch (e) {
@@ -3443,16 +3460,30 @@ function renderQueue(groups, progress, emptyTitle, emptyDesc) {
     return;
   }
   empty.style.display = 'none';
-  empty.style.display = 'none';
   let total = 0;
   list.innerHTML = groups.map(g => {
     total += g.rows.length;
-    return '<div class="qgroup"><header><span class="nm">' + esc(g.nick || g.uid.slice(0, 12)) + '</span><span class="cnt">' + g.rows.length + ' 项待办</span></header>' +
+    const cnt = g.rows.length;
+    const done = g.rows.filter(r => r.status === 'done' || r.status === 'error' || r.status === 'skipped').length;
+    const pct = cnt ? Math.round(done / cnt * 100) : 0;
+    const checked = taskSelected.has(g.uid) ? ' checked' : '';
+    return '<div class="qgroup" data-uid="' + esc(g.uid) + '"><header>' +
+      '<input type="checkbox" class="tq-pick" data-uid="' + esc(g.uid) + '"' + checked + ' aria-label="选择账号">' +
+      '<span class="nm">' + esc(g.nick || g.uid.slice(0, 12)) + '</span>' +
+      '<span class="cnt">' + cnt + ' 项待办</span><span class="grow"></span>' +
+      '<span class="bar qbar" style="width:88px" title="该账号执行进度"><i style="width:' + pct + '%"></i></span></header>' +
       g.rows.map(qrowHTML).join('') + '</div>';
   }).join('');
   $('qcSummary').textContent = total + ' 项';
+  taskSyncSelected();
   updateProgress(progress);
 }
+if ($('qcList')) $('qcList').addEventListener('change', ev => {
+  const cb = ev.target.closest('.tq-pick');
+  if (!cb) return;
+  if (cb.checked) taskSelected.add(cb.dataset.uid); else taskSelected.delete(cb.dataset.uid);
+  taskSyncSelected();
+});
 function updateProgress(q) {
   if (!q || !q.items) { $('qProg').hidden = true; return; }
   const total = q.items.length;

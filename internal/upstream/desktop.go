@@ -284,6 +284,19 @@ func DesktopBuddyAppSequence(buddyID, buddyName string) []DesktopEvent {
 	}
 }
 
+// DesktopBuddyAppSequence513 构造 5.13.2 客户端「发现应用」事件组（Buddy_APP_Click）。
+// 与旧版不同：discover_click 不带业务字段，show 只带 elementId/elementName/position，
+// enter_click 的 isFirstPage 必须是布尔 true，同意/跳过事件带 buddyId/buddyName。
+func DesktopBuddyAppSequence513(buddyID, buddyName string) []DesktopEvent {
+	return []DesktopEvent{
+		{"eventCode": "buddyapp_discover_click"},
+		{"eventCode": "buddyapp_show", "elementId": buddyID, "elementName": buddyName, "position": 2},
+		{"eventCode": "buddyapp_enter_click", "elementId": buddyID, "elementName": buddyName, "position": 2, "isFirstPage": true},
+		{"eventCode": "buddyapp_auth_confirm_click", "elementId": buddyID, "elementName": buddyName, "buddyId": buddyID, "buddyName": buddyName},
+		{"eventCode": "buddyapp_bindaccount_skip_click", "elementId": buddyID, "elementName": buddyName, "buddyId": buddyID, "buddyName": buddyName},
+	}
+}
+
 // DesktopAutomationCreateEvent 构造「定时任务创建成功」事件（实测两账号纯 API
 // 点亮 automation_1）。name 为任务名，可与真实创建语义对齐。
 func DesktopAutomationCreateEvent(name string) DesktopEvent {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,13 @@ type Config struct {
 	// GrowthDisabled 显式关闭成长任务自动排程（schedule.growth_enabled=false）。
 	GrowthDisabled bool
 
+	// 后台任务错峰与随机抖动（schedule.task_slot_jitter / task_kind_stagger /
+	// task_account_delay / task_account_jitter）。0 = 关闭对应项。
+	TaskSlotJitter    time.Duration
+	TaskKindStagger   time.Duration
+	TaskAccountDelay  time.Duration
+	TaskAccountJitter time.Duration
+
 	// IncludeDisabledInTasks 让「保号类」定时任务（签到 / token 保活 / 余额刷新）
 	// 对已禁用（disabled）的账号也执行（schedule.include_disabled_in_tasks）。
 	// 缺省 false = 保持「禁用的跳过」既有语义；打开后禁用号照常签到保号，但**仍不参与
@@ -67,6 +75,9 @@ type Config struct {
 // Scheduler 调度器。
 type Scheduler struct {
 	cfg Config
+
+	// 任务错峰与随机抖动（可由面板保存配置热更新）。
+	pacingMu sync.Mutex
 
 	// schedMu 保护排程参数（时点/开关）；Reconfigure 可在运行期热改（面板保存配置时调用）。
 	// rearmSchedule/rearmBalance/rearmSweep 是「排程已变，立即重算」通知：Run 与
@@ -107,6 +118,58 @@ func New(cfg Config) *Scheduler {
 		rearmBalance:  make(chan struct{}, 1),
 		rearmSweep:    make(chan struct{}, 1),
 	}
+}
+
+// taskPacing 是调度器内部读取的错峰配置快照。
+type taskPacing struct {
+	slotJitter    time.Duration
+	kindStagger   time.Duration
+	accountDelay  time.Duration
+	accountJitter time.Duration
+}
+
+func (s *Scheduler) pacing() taskPacing {
+	s.pacingMu.Lock()
+	defer s.pacingMu.Unlock()
+	return taskPacing{s.cfg.TaskSlotJitter, s.cfg.TaskKindStagger, s.cfg.TaskAccountDelay, s.cfg.TaskAccountJitter}
+}
+
+// SetTaskPacing 热更新任务错峰与随机抖动配置。
+func (s *Scheduler) SetTaskPacing(slotJitter, kindStagger, accountDelay, accountJitter time.Duration) {
+	if slotJitter < 0 {
+		slotJitter = 0
+	}
+	if kindStagger < 0 {
+		kindStagger = 0
+	}
+	if accountDelay < 0 {
+		accountDelay = 0
+	}
+	if accountJitter < 0 {
+		accountJitter = 0
+	}
+	s.pacingMu.Lock()
+	s.cfg.TaskSlotJitter = slotJitter
+	s.cfg.TaskKindStagger = kindStagger
+	s.cfg.TaskAccountDelay = accountDelay
+	s.cfg.TaskAccountJitter = accountJitter
+	s.pacingMu.Unlock()
+	poke(s.rearmSchedule)
+}
+
+func randomDuration(limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(limit) + 1))
+}
+
+func (s *Scheduler) sleepAccountGap() {
+	p := s.pacing()
+	if p.accountDelay <= 0 && p.accountJitter <= 0 {
+		return
+	}
+	time.Sleep(p.accountDelay + randomDuration(p.accountJitter))
 }
 
 // ExpiringSoonWindow 返回当前快过期路由窗口（读取时与热配置写在 schedMu 下同步）。
@@ -232,9 +295,8 @@ const (
 // 排程参数在 schedMu 下快照，与 Reconfigure 的并发写隔离。
 func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	s.schedMu.Lock()
-	checkinHours, keepaliveHours, blackcatHours := s.cfg.CheckinHours, s.cfg.KeepaliveHours, s.cfg.BlackcatHours
-	checkinOff, keepaliveOff, blackcatOff := s.cfg.CheckinDisabled, s.cfg.KeepaliveDisabled, s.cfg.BlackcatDisabled
-	growthHours, growthOff := s.cfg.GrowthHours, s.cfg.GrowthDisabled
+	checkinHours, keepaliveHours := s.cfg.CheckinHours, s.cfg.KeepaliveHours
+	checkinOff, keepaliveOff := s.cfg.CheckinDisabled, s.cfg.KeepaliveDisabled
 	s.schedMu.Unlock()
 
 	type slot struct {
@@ -247,12 +309,6 @@ func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 	}
 	if !keepaliveOff {
 		slots = append(slots, slot{nextFire(now, keepaliveHours), taskKeepalive})
-	}
-	if !blackcatOff {
-		slots = append(slots, slot{nextFire(now, blackcatHours), taskBlackcat})
-	}
-	if !growthOff {
-		slots = append(slots, slot{nextFire(now, growthHours), taskGrowth})
 	}
 	var earliest time.Time
 	for _, sl := range slots {
@@ -375,6 +431,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 			if !awaitWakeupGrace(ctx, next) {
 				return // ctx 取消：放弃本批，优雅退出
 			}
+			if j := s.pacing().slotJitter; j > 0 {
+				if !sleepCtx(ctx, randomDuration(j)) {
+					return
+				}
+			}
 			// 唤醒时全部并行派发：每类一个 goroutine，慢任务族不再阻塞同槽其他任务族；返回前等全部
 			// 任务收尾（下一轮 nextWake 照旧从"现在"起算，多轮重叠的风险与
 			// 串行版相同——nextWake 只挑现在之后的时点）。
@@ -387,10 +448,16 @@ func (s *Scheduler) Run(ctx context.Context) {
 // ctx 取消时由各任务内部的可取消等待快速收尾。
 func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 	var wg sync.WaitGroup
-	for _, k := range kinds {
+	p := s.pacing()
+	for i, k := range kinds {
 		wg.Add(1)
-		go func(k taskKind) {
+		go func(i int, k taskKind) {
 			defer wg.Done()
+			if i > 0 && p.kindStagger > 0 {
+				if !sleepCtx(ctx, time.Duration(i)*p.kindStagger+randomDuration(p.accountJitter)) {
+					return
+				}
+			}
 			switch k {
 			case taskCheckin:
 				s.RunCheckinNow()
@@ -407,7 +474,7 @@ func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
 					hook()
 				}
 			}
-		}(k)
+		}(i, k)
 	}
 	wg.Wait()
 }
@@ -456,7 +523,10 @@ func (s *Scheduler) runCheckin(report func(CheckinProgress)) {
 			report(p)
 		}
 	}
-	for _, st := range s.cfg.Pool.List() {
+	for i, st := range s.cfg.Pool.List() {
+		if i > 0 {
+			s.sleepAccountGap()
+		}
 		item := CheckinProgress{UID: st.UID, Nickname: st.Nickname}
 		if st.Disabled && !includeDisabled {
 			item.Status, item.Message = "skip", "已禁用，跳过"
@@ -565,7 +635,10 @@ func (s *Scheduler) runKeepalive(report func(KeepaliveProgress)) {
 			report(p)
 		}
 	}
-	for _, st := range s.cfg.Pool.List() {
+	for i, st := range s.cfg.Pool.List() {
+		if i > 0 {
+			s.sleepAccountGap()
+		}
 		item := KeepaliveProgress{UID: st.UID, Nickname: st.Nickname}
 		if st.Disabled && !includeDisabled {
 			item.Status, item.Message = "skip", "已禁用，跳过"

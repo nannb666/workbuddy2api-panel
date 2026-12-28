@@ -39,10 +39,6 @@ type Snapshot struct {
 	RestrictionContinue bool
 	// GlobalEnabled global realm 路由开关。
 	GlobalEnabled bool
-	// EmbeddingsEnabled 实验特性：/v1/embeddings 总开关。
-	EmbeddingsEnabled bool
-	// WatermarkStripEnabled 实验特性：/v1/images/strip-watermark 总开关。
-	WatermarkStripEnabled bool
 	// AllowlistEnabled/AllowedModels models.allowed 白名单（空 = 不启用）。
 	AllowlistEnabled bool
 	AllowedModels    map[string]struct{}

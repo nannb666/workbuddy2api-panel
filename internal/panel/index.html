@@ -979,12 +979,17 @@ socks5://user:pass@host:port"></textarea></label>
       </div>
       <div class="box">
         <header>
-          <h3>成长任务队列 <span class="hint" id="qcSummary"></span></h3>
+          <h3>成长任务 <span class="hint" id="qcSummary"></span></h3>
           <span class="grow"></span>
           <button class="xs" id="btnSchoolVouchers" title="开学季抽奖抽中的第三方券码（活动已结束，历史券码仍可查）">查询券码</button>
-          <button class="xs" id="btnScanAll">扫描待办</button>
-          <button class="xs primary" id="btnRunQueue">执行全部待办</button>
+          <button class="xs" id="btnScanAll">一键扫描</button>
+          <button class="xs" id="btnRunSelected" disabled>执行所选</button>
+          <button class="xs primary" id="btnRunQueue">执行全部</button>
+          <button class="xs" id="btnTaskBalanceAll" title="立即刷新所有账号余额">刷新余额</button>
+          <button class="xs" id="btnTaskSweep" title="只做 accept / claim 两条幂等请求，把已达标未领的奖励领掉">补领清扫</button>
+          <button class="xs" id="btnTaskBlackcat" title="仅 23:00–08:00 窗口内有效">夜猫子补足</button>
         </header>
+        <div class="hint" style="padding:0 16px 6px">勾选账号后可只执行所选；复选框支持多选。一键扫描只读任务列表，执行全部/所选只跑勾选账号的待办。</div>
         <div class="qprog" id="qProg" hidden>
           <div class="qbar"><i id="qBarFill"></i></div>
           <span class="note" id="qProgText"></span>
@@ -1212,42 +1217,24 @@ socks5://user:pass@host:port"></textarea></label>
               </div>
             </div>
             <div class="hr"></div>
-            <div class="grid2">
-              <div>
-                <div class="switch"><span class="lb">夜猫子对话补足</span>
-                  <input type="checkbox" name="blackcat_enabled" checked></div>
-                <label class="fld"><span class="lb">触发时点（小时，逗号分隔）</span>
-                  <input name="blackcat_hours" placeholder="23">
-                  <span class="hint">仅 23:00–08:00 计数窗口内生效，窗口外自动跳过</span></label>
-              </div>
-            </div>
-            <div class="hr"></div>
-            <div class="grid2">
-              <div class="switch"><span class="lb">后台刷新余额</span>
-                <input type="checkbox" name="balance_refresh_enabled"></div>
-              <label class="fld"><span class="lb">刷新间隔（分钟）</span>
-                <input name="balance_refresh_minutes" type="number" min="1" placeholder="5"></label>
-            </div>
-            <div class="hr"></div>
-            <div class="grid2">
-              <div class="switch"><span class="lb">成长任务自动执行</span>
-                <input type="checkbox" name="growth_enabled" checked></div>
-              <label class="fld"><span class="lb">执行时点（小时，逗号分隔）</span>
-                <input name="growth_hours" placeholder="1">
-                <span class="hint">每日到点自动「扫描 + 执行全部待办」（Sequential 任务链零点解锁后自动推进，建议零点后）</span></label>
-            </div>
-            <div class="hr"></div>
-            <div class="grid2">
-              <div class="switch"><span class="lb">任务补领清扫</span>
-                <input type="checkbox" name="task_sweep_enabled" checked></div>
-              <label class="fld"><span class="lb">清扫间隔（分钟）</span>
-                <input name="task_sweep_minutes" type="number" min="1" placeholder="15"></label>
-            </div>
-            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为，开销可忽略。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
-            <div class="hr"></div>
             <div class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
               <input type="checkbox" name="include_disabled_in_tasks"></div>
             <div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <div class="hr"></div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">整点任务随机延迟上限</span>
+                <input name="task_slot_jitter" placeholder="5m">
+                <span class="hint">到点后随机延迟 0–上限再启动；上限 55m，0 = 准点</span></label>
+              <label class="fld"><span class="lb">同槽多类任务错峰</span>
+                <input name="task_kind_stagger" placeholder="10s">
+                <span class="hint">同一时刻多类任务按序错开的基础间隔，0 = 不错峰</span></label>
+              <label class="fld"><span class="lb">账号间基础间隔</span>
+                <input name="task_account_delay" placeholder="2s">
+                <span class="hint">后台任务逐个账号之间的基础等待，0 = 不停顿</span></label>
+              <label class="fld"><span class="lb">账号间随机抖动上限</span>
+                <input name="task_account_jitter" placeholder="3s">
+                <span class="hint">实际等待 = 基础间隔 + 0~本值，0 = 固定间隔</span></label>
+            </div>
           </div>
         </div>
 
@@ -1268,13 +1255,7 @@ socks5://user:pass@host:port"></textarea></label>
                   <option value="sequential_exhaust">顺序耗尽</option>
                 </select></label>
             </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">国内版账号顺序（UID）</span>
-                <input name="domestic_account_order" placeholder="uid1, uid2, uid3"></label>
-              <label class="fld"><span class="lb">国际版账号顺序（UID）</span>
-                <input name="international_account_order" placeholder="uid1, uid2, uid3"></label>
-            </div>
-            <div class="hint">按地区独立热生效；未列出的账号按 UID 排序追加。指针按地区和模型分别保存。账号优先级最高（已绑定的粘性会话除外）：先选最高优先级组，同组内再按模型成本分层、快过期积分、权重/顺序策略；高优先级号冷却/并发满/模型不可用时立即降级。粘性绑定号临时故障时保留原绑定、本请求临时换号且不改绑，原号在 TTL 内恢复后自动切回（故障期间不续期 TTL）。有序策略等待冷却恢复，不提前试探；临时重试或并发占满不推进顺序耗尽的主账号。闲置与快过期积分权重仅用于加权随机。</div>
+            <div class="hint">按地区独立热生效。指针按地区和模型分别保存。账号优先级最高（已绑定的粘性会话除外）：先选最高优先级组，同组内再按模型成本分层、快过期积分、权重/顺序策略；高优先级号冷却/并发满/模型不可用时立即降级。粘性绑定号临时故障时保留原绑定、本请求临时换号且不改绑，原号在 TTL 内恢复后自动切回（故障期间不续期 TTL）。有序策略按 UID 顺序推进，临时重试或并发占满不推进顺序耗尽的主账号。</div>
             <div class="grid3">
               <label class="fld"><span class="lb">并发满等待</span>
                 <input name="concurrency_wait_timeout" placeholder="30s">
@@ -1282,44 +1263,11 @@ socks5://user:pass@host:port"></textarea></label>
               <label class="fld"><span class="lb">并发排队上限</span>
                 <input name="concurrency_wait_queue" type="number" min="1" placeholder="100">
                 <span class="hint">超过后立即返回 429</span></label>
-              <label class="fld"><span class="lb">连续失败熔断阈值</span>
-                <input name="breaker_threshold" type="number" min="1" placeholder="3"></label>
             </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">软限流冷却基数</span>
-                <input name="soft_rate" placeholder="600s"></label>
-              <label class="fld"><span class="lb">软冷却退避上限</span>
-                <input name="soft_rate_max" placeholder="2h"></label>
-              <label class="fld"><span class="lb">熔断基础时长</span>
-                <input name="breaker_cooldown" placeholder="30m"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">熔断退避上限</span>
-                <input name="breaker_cooldown_max" placeholder="6h"></label>
-              <label class="fld"><span class="lb">连败降权阈值</span>
-                <input name="degrade_threshold" type="number" min="1" placeholder="5">
-                <span class="hint">未知错误连败 N 次临时出池</span></label>
-              <label class="fld"><span class="lb">连败降权时长</span>
-                <input name="degrade_cooldown" placeholder="10m"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">连败降权上限</span>
-                <input name="degrade_cooldown_max" placeholder="2h"></label>
-              <label class="fld"><span class="lb">闲置补偿 / 小时</span>
-                <input name="idle_weight_per_hour" type="number" step="0.1" placeholder="0.5"></label>
-              <label class="fld"><span class="lb">闲置补偿上限</span>
-                <input name="idle_weight_max" type="number" step="0.1" placeholder="5"></label>
-            </div>
-            <div class="grid3">
-              <label class="fld"><span class="lb">成本探索窗口</span>
-                <input name="cost_explore_interval" placeholder="30m">
-                <span class="hint">垄断破除：免费层垄断时定期搭车探索未知号；0 关停</span></label>
+            <div class="grid2">
               <label class="fld"><span class="lb">积分保底</span>
                 <input name="credit_floor" type="number" min="0" placeholder="100">
                 <span class="hint">余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭</span></label>
-              <label class="fld"><span class="lb">快过期路由窗口</span>
-                <input name="expiring_soon" placeholder="168h">
-                <span class="hint">窗口内有快过期批次的账号算「快过期」档；0 关闭该判定</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL</span>
                 <input name="ttl" placeholder="30m">
                 <span class="hint">立即生效（GC 周期随之重启）</span></label>
@@ -1395,29 +1343,12 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="hr"></div>
             <div class="switch"><span class="lb">出站请求指纹脱敏</span>
               <input type="checkbox" name="sanitize_blacklist_fingerprints"></div>
-            <div class="switch"><span class="lb">OpenAI 嵌入端点（/v1/embeddings）</span>
-              <input type="checkbox" name="embeddings_enabled"></div>
-            <div class="switch"><span class="lb">图片去水印端点（/v1/images/strip-watermark）</span>
-              <input type="checkbox" name="watermark_strip_enabled"></div>
             <div class="switch"><span class="lb">会话粘性路由</span>
               <input type="checkbox" name="session_sticky_enabled"></div>
             <div class="switch"><span class="lb">11140 继续轮换（关闭停手保护）</span>
               <input type="checkbox" name="restriction_continue"></div>
             <div class="hint" style="margin-top:6px">默认不勾选 = 保护开启：命中 403 / 11140 立即禁用该号并停止本请求轮换，短窗内多个号命中还会全池暂停（防设备/出口级连坐）。勾选后：命中号仍禁用，但本请求继续轮换试下一个号，连坐暂停门整体停用。立即生效，无需重启。</div>
             <div class="hint" style="margin-top:10px">Upstash Redis 镜像、凭证目录与状态文件路径需手工编辑配置文件（判为重启项）。</div>
-          </div>
-        </div>
-
-        <div class="box">
-          <header><h3>日志</h3></header>
-          <div class="pad">
-            <div class="switch"><span class="lb">记录调用来源（客户端 IP / User-Agent）</span>
-              <input type="checkbox" name="request_client_info"></div>
-            <div class="switch"><span class="lb">请求事件记录会话上下文</span>
-              <input type="checkbox" name="request_archive_context"></div>
-            <div class="hint">开启后，「运行日志」页的请求记录会显示每次调用来自哪个 IP、用什么客户端；
-              关闭则归档与面板都不再出现来源信息。改动即时生效，无需重启。</div>
-            <div class="hint" style="margin-top:8px">归档开关、保留天数与容量上限（<code>logging.request_archive_*</code>）保存后立即生效。</div>
           </div>
         </div>
 

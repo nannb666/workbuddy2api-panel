@@ -20,12 +20,12 @@ import (
 
 // TaskQueueItem 队列里的一项。Kind=all 表示"一键做全部"，task 表示单个任务。
 type TaskQueueItem struct {
-	ID         string     `json:"id"`
-	Kind       string     `json:"kind"` // all | task
-	Code       string     `json:"code,omitempty"`
-	Label      string     `json:"label"`
-	Status     string     `json:"status"` // pending | running | done | error | skipped
-	Message    string     `json:"message,omitempty"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"` // all | task
+	Code    string `json:"code,omitempty"`
+	Label   string `json:"label"`
+	Status  string `json:"status"` // pending | running | done | error | skipped
+	Message string `json:"message,omitempty"`
 	// JobID 非空表示这一项来自后台作业（task-jobs.json 的记录），执行前后要回写作业状态。
 	JobID      string     `json:"-"`
 	EnqueuedAt time.Time  `json:"enqueued_at"`
@@ -438,6 +438,49 @@ func (p *Panel) taskQueuesEnqueueAllHandler(w http.ResponseWriter, r *http.Reque
 		if _, _, err := p.enqueueAccountTask(st.UID, "all", ""); err != nil {
 			skipped++
 			errs = append(errs, st.UID+": "+err.Error())
+			continue
+		}
+		queued++
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok": true, "queued": queued, "skipped": skipped, "errors": errs,
+	})
+}
+
+// taskQueuesEnqueueSelectedHandler POST {"uids":[...]} 只给选中的账号各入队一个"全部"。
+func (p *Panel) taskQueuesEnqueueSelectedHandler(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.Pool == nil {
+		writeErr(w, http.StatusNotImplemented, "pool not available")
+		return
+	}
+	var body struct {
+		UIDs []string `json:"uids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "parse body: "+err.Error())
+		return
+	}
+	if len(body.UIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "uids required")
+		return
+	}
+	queued, skipped := 0, 0
+	var errs []string
+	seen := map[string]bool{}
+	for _, uid := range body.UIDs {
+		if uid == "" || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		st, ok := p.cfg.Pool.Status(uid)
+		a := p.cfg.Pool.AuthByUID(uid)
+		if a == nil || !ok || st.Disabled || a.IsGlobal() || !a.SupportsPersonalGrowth() {
+			skipped++
+			continue
+		}
+		if _, _, err := p.enqueueAccountTask(uid, "all", ""); err != nil {
+			skipped++
+			errs = append(errs, uid+": "+err.Error())
 			continue
 		}
 		queued++

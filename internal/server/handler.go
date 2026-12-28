@@ -81,11 +81,6 @@ type Config struct {
 	// 且与 pool 的每账号累计器同源，两条口径不会漂移。
 	Usage *usage.Recorder
 
-	// EmbeddingsEnabled /v1/embeddings 实验特性开关。
-	EmbeddingsEnabled bool
-	// WatermarkStripEnabled /v1/images/strip-watermark 实验特性开关。
-	WatermarkStripEnabled bool
-
 	// RequestLog 请求指标与脱敏 JSONL 归档（可选；nil = 不记录）。
 	RequestLog *reqlog.Recorder
 
@@ -127,8 +122,6 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		RestrictionHold:        h.cfg.RestrictionHold,
 		RestrictionContinue:    h.cfg.RestrictionContinue,
 		GlobalEnabled:          h.cfg.GlobalEnabled,
-		EmbeddingsEnabled:      h.cfg.EmbeddingsEnabled,
-		WatermarkStripEnabled:  h.cfg.WatermarkStripEnabled,
 		RecordContext:          h.cfg.RecordContext,
 		ConcurrencyWaitTimeout: h.cfg.ConcurrencyWaitTimeout,
 		ConcurrencyWaitQueue:   h.cfg.ConcurrencyWaitQueue,
@@ -270,10 +263,6 @@ type Handler struct {
 	restrict restrictionGate
 	// concurrencyWaiters 当前处于并发等待队列的请求数。
 	concurrencyWaiters atomic.Int64
-	// videoLedger 视频任务归属台账（/v1/videos*）。
-	videoLedger *videoTaskStore
-	// videoProbe 台账里没有的任务的探测状态（负缓存/限速/暂停）。
-	videoProbe videoProber
 }
 
 // NewHandler 构建 handler。
@@ -297,29 +286,13 @@ func NewHandler(cfg Config) *Handler {
 		cfg.PromptMode = "passthrough" // 缺省 passthrough：保留客户端 system
 	}
 	h := &Handler{
-		cfg:         cfg,
-		mux:         http.NewServeMux(),
-		videoLedger: newVideoTaskStore(),
+		cfg: cfg,
+		mux: http.NewServeMux(),
 	}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	// 联网搜索（Anthropic Messages 兼容形态，见 messages.go）。路径刻意不占用
 	// /v1/messages——那是 Anthropic 模型对话的标准路径，留给未来的 chat 转发。
 	h.mux.HandleFunc("POST /v1/search/messages", h.withAuth(h.messages))
-	// OpenAI 兼容嵌入端点（features.embeddings_enabled 控制，默认关闭）。
-	h.mux.HandleFunc("POST /v1/embeddings", h.withAuth(h.embeddings))
-	// 图片生成/编辑。
-	h.mux.HandleFunc("POST /v1/images/generations", h.withAuth(func(w http.ResponseWriter, r *http.Request) { h.images(w, r, false) }))
-	h.mux.HandleFunc("POST /v1/images/edits", h.withAuth(func(w http.ResponseWriter, r *http.Request) { h.images(w, r, true) }))
-	h.mux.HandleFunc("POST /v1/images/strip-watermark", h.withAuth(h.watermarkStrip))
-	// MCP Streamable HTTP（无 SSE，仅 POST）。
-	h.mux.HandleFunc("POST /mcp", h.withAuth(h.mcpPost))
-	h.mux.HandleFunc("GET /mcp", h.mcpMethodNotAllowed)
-	// 视频任务（提交/查询/下载）。
-	h.mux.HandleFunc("POST /v1/videos", h.withAuth(h.videos))
-	h.mux.HandleFunc("POST /v1/videos/generations", h.withAuth(h.videos))
-	h.mux.HandleFunc("POST /v1/videos/tasks", h.withAuth(h.videoTasks))
-	h.mux.HandleFunc("GET /v1/videos/{task_id}", h.withAuth(h.videoTask))
-	h.mux.HandleFunc("GET /v1/videos/{task_id}/content", h.withAuth(h.videoContent))
 	h.mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
 	// DeepSeek Fetch 兼容入口（网页正文抓取）。
 	h.mux.HandleFunc("POST /v1/fetch", h.withAuth(h.fetch))

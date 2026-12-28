@@ -27,7 +27,7 @@ func (p *Panel) startTaskJob(w http.ResponseWriter, r *http.Request) {
 
 const (
 	globalTaskWriteMessage = "国际版账号不支持个人成长任务"
-	noPersonalTaskMessage  = "企业版 / API Key 账号不支持个人成长任务"
+	noPersonalTaskMessage  = "企业版账号不支持个人成长任务"
 )
 
 // autoTaskRunEvent 后台任务进度事件（taskjobs 持久化作业消费）。

@@ -904,13 +904,6 @@ type Client struct {
 	// clientMu 保护 HTTP/ChatHTTP 指针的交换与读取。
 	clientMu sync.RWMutex
 
-	// imageChargeMu/imageCharges 出图实扣分档观测（见 images.go 的 ImageChargeAgg）。
-	imageChargeMu sync.Mutex
-	imageCharges  map[string]ImageChargeAgg
-	// imageMu/imageModels 出图/出视频模型旁路留存（见 images.go）。
-	imageMu     sync.Mutex
-	imageModels map[string][]ModelInfo
-
 	// TLSFingerprint 出站 ClientHello 指纹档位（"node" 复刻官方 / "go" 原生）。
 	TLSFingerprint string
 	// dialer 当前出站拨号器；设置 DNS 或切换 TLS 指纹时重建拨号闭包用。
@@ -1498,8 +1491,6 @@ type ModelInfo struct {
 	PromoTextZh       string // hover 说明中文（与 PromoNote 同源）
 	PromoPriority     int
 	PromoTrackKey     string
-	// GenerationKind 媒体生成类型（"image"/"video"），仅旁路留存设置（见 images.go）。
-	GenerationKind string
 
 	// 官方目录其余字段（5.12.3 桌面端 /v3/config 实测，面板逐项展示对齐）。
 	DescriptionEn        string

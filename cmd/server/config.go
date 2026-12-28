@@ -114,6 +114,12 @@ type Config struct {
 		KeepaliveHours []int `json:"keepalive_hours"` // [22]
 		BlackcatHours  []int `json:"blackcat_hours"`  // [23] 夜猫子窗口（23:00–08:00 计数）
 		GrowthHours    []int `json:"growth_hours"`    // [1] 成长任务队列（Sequential 族每日零点解锁，01:00 自动扫描执行）
+		// 后台任务错峰与随机抖动（对齐 yreidev）：整点任务启动延迟上限 / 同槽位多类任务错峰 /
+		// 逐号基础间隔 / 逐号随机附加间隔。0 表示关闭该项。
+		TaskSlotJitter    string `json:"task_slot_jitter"`
+		TaskKindStagger   string `json:"task_kind_stagger"`
+		TaskAccountDelay  string `json:"task_account_delay"`
+		TaskAccountJitter string `json:"task_account_jitter"`
 		// CheckinEnabled/KeepaliveEnabled/BlackcatEnabled/GrowthEnabled 显式禁用开关（缺省 true）。
 		//
 		// 为什么用独立 bool 而不是空数组/哨兵值表意"禁用"：
@@ -228,10 +234,6 @@ type Config struct {
 	Features struct {
 		// SanitizeBlacklistFingerprints 出站请求体黑名单指纹脱敏（默认 true；false 完全还原）。
 		SanitizeBlacklistFingerprints bool `json:"sanitize_blacklist_fingerprints"`
-		// EmbeddingsEnabled 实验特性：/v1/embeddings 总开关（默认关闭，热生效）。
-		EmbeddingsEnabled bool `json:"embeddings_enabled"`
-		// WatermarkStripEnabled 实验特性：/v1/images/strip-watermark 总开关。
-		WatermarkStripEnabled bool `json:"watermark_strip_enabled"`
 	} `json:"features"`
 
 	Models struct {
@@ -275,8 +277,7 @@ type Config struct {
 	} `json:"upstash"`
 
 	Pool struct {
-		Strategy     pool.RegionStrategies   `json:"strategy"`
-		AccountOrder pool.RegionAccountOrder `json:"account_order,omitempty"`
+		Strategy pool.RegionStrategies `json:"strategy"`
 		// ConcurrencyWaitTimeout 全部账号并发满时的最长等待时长（默认 "30s"）。
 		ConcurrencyWaitTimeout string `json:"concurrency_wait_timeout"`
 		// ConcurrencyWaitQueue 全部账号并发满时允许排队的请求上限（默认 100）。
@@ -349,6 +350,11 @@ type Config struct {
 	ServerReadTimeoutDur time.Duration `json:"-"`
 	// ConcurrencyWaitTimeoutDur 解析后的并发满等待时长。
 	ConcurrencyWaitTimeoutDur time.Duration `json:"-"`
+	// 任务错峰与随机抖动的解析结果。
+	TaskSlotJitterDur    time.Duration `json:"-"`
+	TaskKindStaggerDur   time.Duration `json:"-"`
+	TaskAccountDelayDur  time.Duration `json:"-"`
+	TaskAccountJitterDur time.Duration `json:"-"`
 }
 
 // Default 默认配置。
@@ -384,6 +390,10 @@ func Default() *Config {
 	c.Schedule.BalanceRefreshMinutes = 5
 	c.Schedule.TaskSweepEnabled = true
 	c.Schedule.TaskSweepMinutes = 15
+	c.Schedule.TaskSlotJitter = "5m"
+	c.Schedule.TaskKindStagger = "10s"
+	c.Schedule.TaskAccountDelay = "2s"
+	c.Schedule.TaskAccountJitter = "3s"
 	c.Upstream.TimeoutSeconds = 120
 	// 11140 风控连坐的全池暂停时长，缺省 30 分钟；显式 0 = 只停手不暂停全池。
 	c.Upstream.RestrictionHoldSeconds = 1800
@@ -394,7 +404,6 @@ func Default() *Config {
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
 	c.Features.SanitizeBlacklistFingerprints = true
-	c.Features.EmbeddingsEnabled = false
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：透传客户端原始 system（对齐上游；custom 由用户显式选择）
 	c.Pool.Strategy = pool.RegionStrategies{Domestic: pool.WeightedRandom, International: pool.WeightedRandom}
 	// 并发满等待：默认 30s、最多 100 个请求排队（对齐 sub2api 的快速等待口径）。
@@ -638,6 +647,9 @@ func (c *Config) normalize() error {
 	if c.Logging.RequestArchiveMaxMB <= 0 {
 		c.Logging.RequestArchiveMaxMB = 100
 	}
+	// 日志来源记录写死开启、会话上下文写死关闭（配置页已去掉这两个开关）。
+	c.Logging.RequestClientInfo = true
+	c.Logging.RequestArchiveContext = false
 	// 入站读取上限（issue #100）：空值回落默认 300s；"0" 合法（不限制）；
 	// 负值无语义，fail fast（静默钳 0 会把保护悄悄关掉）。
 	if c.Server.ReadTimeout == "" {
@@ -794,6 +806,40 @@ func (c *Config) normalize() error {
 			c.Schedule.TaskSweepMinutes = 15
 		}
 		c.TaskSweepInterval = time.Duration(c.Schedule.TaskSweepMinutes) * time.Minute
+	}
+	// 任务错峰与随机抖动：空值回落默认；"0" 可显式关停。
+	for _, f := range []struct {
+		value *string
+		def   string
+		name  string
+	}{
+		{&c.Schedule.TaskSlotJitter, "5m", "schedule.task_slot_jitter"},
+		{&c.Schedule.TaskKindStagger, "10s", "schedule.task_kind_stagger"},
+		{&c.Schedule.TaskAccountDelay, "2s", "schedule.task_account_delay"},
+		{&c.Schedule.TaskAccountJitter, "3s", "schedule.task_account_jitter"},
+	} {
+		if *f.value == "" {
+			*f.value = f.def
+		}
+		d, derr := time.ParseDuration(*f.value)
+		if derr != nil || d < 0 {
+			return fmt.Errorf("%s: 非法时长 %q", f.name, *f.value)
+		}
+	}
+	if c.TaskSlotJitterDur, err = time.ParseDuration(c.Schedule.TaskSlotJitter); err != nil {
+		return fmt.Errorf("schedule.task_slot_jitter: %w", err)
+	}
+	if c.TaskSlotJitterDur > 55*time.Minute {
+		return fmt.Errorf("schedule.task_slot_jitter: 上限 55m（避免跨过下一整点槽位），收到 %q", c.Schedule.TaskSlotJitter)
+	}
+	if c.TaskKindStaggerDur, err = time.ParseDuration(c.Schedule.TaskKindStagger); err != nil {
+		return fmt.Errorf("schedule.task_kind_stagger: %w", err)
+	}
+	if c.TaskAccountDelayDur, err = time.ParseDuration(c.Schedule.TaskAccountDelay); err != nil {
+		return fmt.Errorf("schedule.task_account_delay: %w", err)
+	}
+	if c.TaskAccountJitterDur, err = time.ParseDuration(c.Schedule.TaskAccountJitter); err != nil {
+		return fmt.Errorf("schedule.task_account_jitter: %w", err)
 	}
 	if err := c.validateScheduleHours(); err != nil {
 		return err

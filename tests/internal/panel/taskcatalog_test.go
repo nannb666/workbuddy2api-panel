@@ -37,7 +37,7 @@ func TestTaskCatalogConsistency(t *testing.T) {
 		t.Fatal("没有任何可自动任务")
 	}
 	// 上线前必须覆盖的关键任务（少一个都说明目录被误删）。
-	for _, code := range []string{"chat_5", "first_buddy", "skill_share", "expert_use_maidehao", "WorkBuddy_Valorant"} {
+	for _, code := range []string{"chat_5", "first_buddy", "Buddy_APP_Click", "skill_share", "expert_use_maidehao", "WorkBuddy_Valorant"} {
 		if !seen[code] {
 			t.Fatalf("关键任务缺失: %s", code)
 		}

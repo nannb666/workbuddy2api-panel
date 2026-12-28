@@ -22,11 +22,11 @@ func TestRegionStrategyConfigCompatibility(t *testing.T) {
 			t.Fatalf("legacy defaults: %+v", c.Pool.Strategy)
 		}
 	}
-	c, err := ParseConfig([]byte(`{"pool":{"strategy":{"domestic":" ROUND_ROBIN ","international":"sequential_exhaust"},"account_order":{"international":["b","a"]}}}`))
+	c, err := ParseConfig([]byte(`{"pool":{"strategy":{"domestic":" ROUND_ROBIN ","international":"sequential_exhaust"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Pool.Strategy.Domestic != pool.RoundRobin || c.Pool.Strategy.International != pool.SequentialExhaust || c.Pool.AccountOrder.International[0] != "b" {
+	if c.Pool.Strategy.Domestic != pool.RoundRobin || c.Pool.Strategy.International != pool.SequentialExhaust {
 		t.Fatalf("config=%+v", c.Pool)
 	}
 	for _, raw := range []string{`{"pool":{"strategy":{"domestic":"bad"}}}`, `{"pool":{"strategy":{"international":"bad"}}}`, `{"pool":{"strategy":"round_robin"}}`} {
@@ -49,7 +49,7 @@ func TestSaveRegionSchedulingHotAppliesAndRejectsInvalid(t *testing.T) {
 	live := livecfg.New(livecfg.Snapshot{})
 	up := upstream.New()
 	sch := scheduler.New(scheduler.Config{})
-	raw := []byte(`{"pool":{"strategy":{"domestic":"round_robin"},"account_order":{"domestic":["b","a"]}}}`)
+	raw := []byte(`{"pool":{"strategy":{"domestic":"round_robin"}}}`)
 	restart, err := saveConfig(raw, fp, live, p, up, sch, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestSaveRegionSchedulingHotAppliesAndRejectsInvalid(t *testing.T) {
 			t.Fatalf("strategy requires restart: %s", key)
 		}
 	}
-	for _, uid := range []string{"b", "a", "b"} {
+	for _, uid := range []string{"a", "b", "a"} {
 		if a := p.PickExcludingForRealm(nil, "m", "cn"); a == nil || a.UID != uid {
 			t.Fatalf("hot pick=%v want %s", a, uid)
 		}
@@ -86,8 +86,8 @@ func TestSaveRegionSchedulingHotAppliesAndRejectsInvalid(t *testing.T) {
 	if string(saved) != string(after) {
 		t.Fatal("invalid save changed file")
 	}
-	if a := p.PickExcludingForRealm(nil, "m", "cn"); a == nil || a.UID != "a" {
-		t.Fatalf("invalid save changed strategy: %v", a)
+	if got := p.StrategyForRealm("cn"); got != pool.RoundRobin {
+		t.Fatalf("invalid save changed strategy: %s", got)
 	}
 }
 

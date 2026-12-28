@@ -19,37 +19,23 @@
   "logging": {
     "request_archive_enabled": true,
     "request_retention_days": 7,
-    "request_archive_max_mb": 100,
-    "request_client_info": true,
-    "request_archive_context": false
-  },
-  "cooldown": {
-    "soft_rate": "600s",
-    "soft_rate_max": "2h"
+    "request_archive_max_mb": 100
   },
   "schedule": {
     "checkin_hours": [
       9,
       21
     ],
-    "growth_hours": [
-      1
-    ],
     "keepalive_hours": [
       22
     ],
-    "blackcat_hours": [
-      23
-    ],
     "checkin_enabled": true,
-    "growth_enabled": true,
     "keepalive_enabled": true,
-    "blackcat_enabled": true,
-    "balance_refresh_enabled": true,
-    "balance_refresh_minutes": 5,
-    "task_sweep_enabled": true,
-    "task_sweep_minutes": 15,
-    "include_disabled_in_tasks": false
+    "include_disabled_in_tasks": false,
+    "task_slot_jitter": "5m",
+    "task_kind_stagger": "10s",
+    "task_account_delay": "2s",
+    "task_account_jitter": "3s"
   },
   "global": {
     "enabled": true,
@@ -76,9 +62,7 @@
     "restriction_continue": false
   },
   "features": {
-    "sanitize_blacklist_fingerprints": true,
-    "embeddings_enabled": false,
-    "watermark_strip_enabled": false
+    "sanitize_blacklist_fingerprints": true
   },
   "models": {
     "_comment": "hidden: 不对外暴露的模型黑名单。裸名=两域都藏；\"cn:xxx\"/\"global:xxx\"=只藏该域。/v1/models 列表过滤 + chat 点名拒绝，面板保存后热生效。allowed: 白名单，空=不启用。",
@@ -101,26 +85,12 @@
       "domestic": "weighted_random",
       "international": "weighted_random"
     },
-    "account_order": {
-      "domestic": [],
-      "international": []
-    },
     "concurrency_wait_timeout": "30s",
     "concurrency_wait_queue": 100,
-    "breaker_threshold": 3,
-    "breaker_cooldown": "30m",
-    "breaker_cooldown_max": "6h",
-    "degrade_threshold": 5,
-    "degrade_cooldown": "10m",
-    "degrade_cooldown_max": "2h",
-    "idle_weight_per_hour": 0.5,
-    "idle_weight_max": 5.0,
     "prefer": {
       "key": "expiring",
       "dir": -1
     },
-    "expiring_soon": "168h",
-    "cost_explore_interval": "30m",
     "credit_floor": 100,
     "cross_domain_fallback": false,
     "preferred_realm": "cn"

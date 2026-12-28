@@ -38,7 +38,7 @@ import (
 )
 
 // appVersion 网关版本（本项目 版：面板 + 任务体系），透出到 /panel/api/overview。
-const appVersion = "1.18.7-panel"
+const appVersion = "1.18.8-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -129,7 +129,7 @@ func main() {
 	p.SetWeights(cfg.Pool.IdleWeightPerHour, cfg.Pool.IdleWeightMax)
 	p.SetPrefer(cfg.Pool.Prefer.Key, cfg.Pool.Prefer.Dir)
 	p.SetCrossDomainFallback(cfg.Pool.CrossDomainFallback) // 裸名跨域回退（issue #135，默认关闭）
-	_ = p.SetScheduling(cfg.Pool.Strategy, cfg.Pool.AccountOrder)
+	_ = p.SetScheduling(cfg.Pool.Strategy, pool.RegionAccountOrder{})
 
 	// 会话粘性路由（常驻创建，enabled 由面板热开关控制）。
 	// live 在下方创建；闭包捕获变量本身，请求到达时已初始化，preferred_realm
@@ -253,6 +253,10 @@ func main() {
 		GrowthDisabled:     !cfg.Schedule.GrowthEnabled,
 		// 保号类定时任务是否覆盖禁用账号（缺省 false = 禁用即跳过，保持既有行为）。
 		IncludeDisabledInTasks: cfg.Schedule.IncludeDisabledInTasks,
+		TaskSlotJitter:         cfg.TaskSlotJitterDur,
+		TaskKindStagger:        cfg.TaskKindStaggerDur,
+		TaskAccountDelay:       cfg.TaskAccountDelayDur,
+		TaskAccountJitter:      cfg.TaskAccountJitterDur,
 	})
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
@@ -264,24 +268,6 @@ func main() {
 		log.Printf("token 保活已禁用（schedule.keepalive_enabled=false）")
 	} else {
 		log.Printf("token 保活已启用：%v 点", cfg.Schedule.KeepaliveHours)
-	}
-	switch {
-	case !cfg.Schedule.BlackcatEnabled:
-		log.Printf("夜猫子已禁用（schedule.blackcat_enabled=false）")
-	default:
-		log.Printf("夜猫子已启用：%v 点（23:00–08:00 窗口 glm-5.2 对话补足）", cfg.Schedule.BlackcatHours)
-	}
-	switch {
-	case !cfg.Schedule.BalanceRefreshEnabled:
-		log.Printf("余额后台刷新已禁用（schedule.balance_refresh_enabled=false）")
-	case cfg.BalanceRefreshInterval > 0:
-		log.Printf("余额后台刷新：每 %s（签到时点照常额外刷新）", cfg.BalanceRefreshInterval)
-	}
-	switch {
-	case !cfg.Schedule.TaskSweepEnabled:
-		log.Printf("任务补领清扫已禁用（schedule.task_sweep_enabled=false）")
-	case cfg.TaskSweepInterval > 0:
-		log.Printf("任务补领清扫：每 %s（补领已达标未领的成长任务奖励）", cfg.TaskSweepInterval)
 	}
 	if cfg.Schedule.IncludeDisabledInTasks {
 		log.Printf("保号任务覆盖禁用账号（schedule.include_disabled_in_tasks=true）：禁用号仍签到 / 活跃 / 保活 / 刷新余额，但不参与选号")
@@ -305,8 +291,6 @@ func main() {
 		RestrictionHold:        time.Duration(cfg.Upstream.RestrictionHoldSeconds) * time.Second,
 		RestrictionContinue:    cfg.Upstream.RestrictionContinue,
 		GlobalEnabled:          cfg.Global.Enabled,
-		EmbeddingsEnabled:      cfg.Features.EmbeddingsEnabled,
-		WatermarkStripEnabled:  cfg.Features.WatermarkStripEnabled,
 		AllowlistEnabled:       len(livecfg.NormalizeAllowedModels(cfg.Models.Allowed)) > 0,
 		AllowedModels:          livecfg.NormalizeAllowedModels(cfg.Models.Allowed),
 		RecordContext:          cfg.Logging.RequestArchiveContext,
@@ -378,21 +362,20 @@ func main() {
 	// pn 先声明后赋值：SaveConfig 闭包需要引用，panel.New 构造期间尚不可用。
 	var pn *panel.Panel
 	pn = panel.New(panel.Config{
-		Pool:             p,
-		Usage:            rec,
-		RequestLog:       requestLog,
-		Upstream:         up,
-		Scheduler:        sch,
-		ProxyPool:        proxies,
-		AutoTasksEnabled: func() bool { return live.Load().GrowthEnabled },
-		AuthDir:          cfg.AuthDir,
-		DeviceIDs:        deviceIDs,
-		PresenceDir:      presenceDir,
-		APIKey:           cfg.APIKey,
-		RedisMode:        redisMode,
-		StickyCount:      sessCount,
-		Version:          appVersion,
-		Live:             live,
+		Pool:        p,
+		Usage:       rec,
+		RequestLog:  requestLog,
+		Upstream:    up,
+		Scheduler:   sch,
+		ProxyPool:   proxies,
+		AuthDir:     cfg.AuthDir,
+		DeviceIDs:   deviceIDs,
+		PresenceDir: presenceDir,
+		APIKey:      cfg.APIKey,
+		RedisMode:   redisMode,
+		StickyCount: sessCount,
+		Version:     appVersion,
+		Live:        live,
 		// 模型上限探测数据（tests/scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
@@ -410,12 +393,6 @@ func main() {
 	// 账号池排序的进程内镜像：overview 每 5 秒轮询直接读它，不必反复解析配置文件。
 	// 之后任何一次 SaveConfig（配置页或排序接口）都会在 saveConfig 里重新回调更新。
 	pn.SetAccountSort(panel.AccountSort{Key: cfg.Panel.AccountSort.Key, Dir: cfg.Panel.AccountSort.Dir})
-	// 成长任务队列每日自动执行（与「执行全部待办」同管线）：Sequential 族零点解锁后
-	// 无需手动扫描；hook 返回即启动（异步执行），已在跑时内部跳过。
-	sch.SetGrowthHook(pn.RunGrowthQueueOnce)
-	// 清扫回调返回统计汇总（测试/日志可观测），调度器 hook 只要求 func()：
-	// 这里收掉返回值——汇总已由 panel 侧内部日志输出。
-	sch.SetTaskSweepHook(func() { pn.RunTaskSweepOnce() })
 	log.SetOutput(io.MultiWriter(os.Stderr, pn.Logs()))
 	server.SetChatLogOutput(io.MultiWriter(os.Stdout, pn.Logs()))
 
@@ -463,8 +440,6 @@ func main() {
 	// 代理池健康探测与总代理周期探测；ctx 取消时 Run 退出，Close 由 defer 负责。
 	go proxies.Run(ctx)
 	go sch.Run(ctx)
-	sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
-	sch.StartTaskSweep(ctx, cfg.TaskSweepInterval)
 	sch.StartSessionPresence(ctx, stateSibling(cfg.StateFile, "session-presence"))
 	go up.RunDeviceTokenFeeder(ctx)
 
@@ -641,8 +616,6 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		RestrictionHold:        time.Duration(newCfg.Upstream.RestrictionHoldSeconds) * time.Second,
 		RestrictionContinue:    newCfg.Upstream.RestrictionContinue,
 		GlobalEnabled:          newCfg.Global.Enabled,
-		EmbeddingsEnabled:      newCfg.Features.EmbeddingsEnabled,
-		WatermarkStripEnabled:  newCfg.Features.WatermarkStripEnabled,
 		AllowlistEnabled:       len(livecfg.NormalizeAllowedModels(newCfg.Models.Allowed)) > 0,
 		AllowedModels:          livecfg.NormalizeAllowedModels(newCfg.Models.Allowed),
 		RecordContext:          newCfg.Logging.RequestArchiveContext,
@@ -661,16 +634,15 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)
 	p.SetPrefer(newCfg.Pool.Prefer.Key, newCfg.Pool.Prefer.Dir)
 	p.SetCrossDomainFallback(newCfg.Pool.CrossDomainFallback) // 裸名跨域回退热生效（issue #135）
-	_ = p.SetScheduling(newCfg.Pool.Strategy, newCfg.Pool.AccountOrder)
+	_ = p.SetScheduling(newCfg.Pool.Strategy, pool.RegionAccountOrder{})
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
 	sch.Reconfigure(
 		newCfg.Schedule.CheckinHours, newCfg.Schedule.KeepaliveHours,
 		newCfg.Schedule.BlackcatHours, newCfg.Schedule.GrowthHours,
 		!newCfg.Schedule.CheckinEnabled, !newCfg.Schedule.KeepaliveEnabled,
 		!newCfg.Schedule.BlackcatEnabled, !newCfg.Schedule.GrowthEnabled)
-	sch.SetBalanceInterval(newCfg.BalanceRefreshInterval)
-	sch.SetTaskSweepInterval(newCfg.TaskSweepInterval)
 	sch.SetIncludeDisabledInTasks(newCfg.Schedule.IncludeDisabledInTasks)
+	sch.SetTaskPacing(newCfg.TaskSlotJitterDur, newCfg.TaskKindStaggerDur, newCfg.TaskAccountDelayDur, newCfg.TaskAccountJitterDur)
 
 	// 会话粘性/请求归档热配置。
 	if sess != nil {

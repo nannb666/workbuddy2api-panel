@@ -63,124 +63,131 @@ const (
 // first_buddy 依赖活跃上报解锁，故 chat_5/first_buddy 的执行都自带 report 步骤。
 var autoActions = []autoAction{
 	{
-		TaskCode: "chat_5",
+		TaskCode:   "chat_5",
 		Name:       "和 AI 聊天 5 次",
 		Capability: CapAuto,
-		Desc:     "上报 5 条对话活跃事件（自动补足差额）",
-		run:      runChat5,
+		Desc:       "上报 5 条对话活跃事件（自动补足差额）",
+		run:        runChat5,
 	},
 	{
-		TaskCode: "first_buddy",
+		TaskCode:   "first_buddy",
 		Name:       "领取一只 Buddy",
 		Capability: CapAuto,
-		Desc:     "上报解锁 → 同意协议 → 领取第一只 Buddy（+300 分）",
-		run:      runFirstBuddy,
+		Desc:       "上报解锁 → 同意协议 → 领取第一只 Buddy（+300 分）",
+		run:        runFirstBuddy,
 	},
 	{
-		TaskCode: "Model_chat_GLM5.2",
+		TaskCode:   "Model_chat_GLM5.2",
 		Name:       "GLM-5.2 模型对话",
 		Capability: CapAuto,
-		Desc:     "接受任务 → glm-5.2 真实对话一次 → 对齐模型上报",
-		run:      runModelChat,
+		Desc:       "接受任务 → glm-5.2 真实对话一次 → 对齐模型上报",
+		run:        runModelChat,
 	},
 	{
-		TaskCode: "RichMeow_Chat",
+		TaskCode:   "RichMeow_Chat",
 		Name:       "桌面端对话",
 		Capability: CapAuto,
-		Desc:     "桌面指纹事件链上报（已验证：纯 API 可点亮，三账号实测）",
-		run:      runRichMeow,
+		Desc:       "桌面指纹事件链上报（已验证：纯 API 可点亮，三账号实测）",
+		run:        runRichMeow,
 	},
 	{
-		TaskCode: "Buddy_App",
+		TaskCode:   "Buddy_App",
 		Name:       "发现应用",
 		Capability: CapAuto,
-		Desc:     "上报「进入 Buddy 应用」事件链（已验证：纯 API 可点亮）",
-		run:      runBuddyApp,
+		Desc:       "上报「进入 Buddy 应用」事件链（已验证：纯 API 可点亮）",
+		run:        runBuddyApp,
 	},
 	{
-		TaskCode: "Buddy_App_QQ",
+		TaskCode:   "Buddy_App_QQ",
 		Name:       "企鹅教师助手",
 		Capability: CapAuto,
-		Desc:     "上报「进入企鹅教师助手」事件链（已验证：纯 API 可点亮）",
-		run:      runBuddyApp,
+		Desc:       "上报「进入企鹅教师助手」事件链（已验证：纯 API 可点亮）",
+		run:        runBuddyApp,
 	},
 	{
-		TaskCode: "automation_1",
+		TaskCode:   "Buddy_APP_Click",
+		Name:       "体验 WorkBuddy「发现应用」",
+		Capability: CapAuto,
+		Desc:       "按 5.13.2 客户端指纹上报「发现应用」事件组（纯 API）",
+		run:        runBuddyAppClick,
+	},
+	{
+		TaskCode:   "automation_1",
 		Name:       "设置自动化任务",
 		Capability: CapAuto,
-		Desc:     "上报「定时任务创建」事件（已验证：纯 API 可点亮）",
-		run:      runAutomationCreate,
+		Desc:       "上报「定时任务创建」事件（已验证：纯 API 可点亮）",
+		run:        runAutomationCreate,
 	},
 	{
-		TaskCode: "Library_read",
+		TaskCode:   "Library_read",
 		Name:       "体验资料库",
 		Capability: CapAuto,
-		Desc:     "上报「读资料库介绍」事件（已验证：纯 API 可点亮）",
-		run:      runLibraryRead,
+		Desc:       "上报「读资料库介绍」事件（已验证：纯 API 可点亮）",
+		run:        runLibraryRead,
 	},
 	{
-		TaskCode: "template_5",
+		TaskCode:   "template_5",
 		Name:       "使用 5 个模板",
 		Capability: CapAuto,
-		Desc:     "上报「使用模板创建任务」事件组 ×5（已验证：三账号点亮）",
-		run:      runTemplateUse,
+		Desc:       "上报「使用模板创建任务」事件组 ×5（已验证：三账号点亮）",
+		run:        runTemplateUse,
 	},
 	{
-		TaskCode: "playbook_prompt",
+		TaskCode:   "playbook_prompt",
 		Name:       "探索优秀灵感",
 		Capability: CapAuto,
-		Desc:     "上报「灵感案例做同款发送 Prompt」事件组（已验证：三账号点亮）",
-		run:      runPlaybookPrompt,
+		Desc:       "上报「灵感案例做同款发送 Prompt」事件组（已验证：三账号点亮）",
+		run:        runPlaybookPrompt,
 	},
 	{
-		TaskCode: "create_canvas",
+		TaskCode:   "create_canvas",
 		Name:       "设计创意模式",
 		Capability: CapAuto,
-		Desc:     "上报「设计创意画布创建」事件组（已验证：三账号点亮，+300 分）",
-		run:      runCreateCanvas,
+		Desc:       "上报「设计创意画布创建」事件组（已验证：三账号点亮，+300 分）",
+		run:        runCreateCanvas,
 	},
 	{
-		TaskCode: "expert_5",
+		TaskCode:   "expert_5",
 		Name:       "召唤 5 次专家",
 		Capability: CapAuto,
-		Desc:     "真实专家召唤+使用链 ×5（专家市场列表+真实 chat，已验证：三账号点亮）",
-		run:      runExpertUse,
+		Desc:       "真实专家召唤+使用链 ×5（专家市场列表+真实 chat，已验证：三账号点亮）",
+		run:        runExpertUse,
 	},
 	{
-		TaskCode: "Expert_team_use_3",
+		TaskCode:   "Expert_team_use_3",
 		Name:       "召唤 3 次专家团",
 		Capability: CapAuto,
-		Desc:     "真实专家团召唤+使用链 ×3（已验证：三账号点亮）",
-		run:      runExpertTeamUse,
+		Desc:       "真实专家团召唤+使用链 ×3（已验证：三账号点亮）",
+		run:        runExpertTeamUse,
 	},
 	{
-		TaskCode: "Hp_Appearance",
+		TaskCode:   "Hp_Appearance",
 		Name:       "和平精英主题",
 		Capability: CapAuto,
-		Desc:     "设置主题 API + 皮肤生效事件（已验证：两账号点亮）",
-		run:      runAppearance,
+		Desc:       "设置主题 API + 皮肤生效事件（已验证：两账号点亮）",
+		run:        runAppearance,
 	},
 	{
-		TaskCode: "skill_1",
+		TaskCode:   "skill_1",
 		Name:       "尝鲜热门技能",
 		Capability: CapAuto,
-		Desc:     "真实对话 + skill_info 技能加载事件（已验证：人杰2 点亮）",
-		run:      runSkillFresh,
+		Desc:       "真实对话 + skill_info 技能加载事件（已验证：人杰2 点亮）",
+		run:        runSkillFresh,
 	},
 	{
-		TaskCode: "Expert_lighthouse",
+		TaskCode:   "Expert_lighthouse",
 		Name:       "腾讯轻量云专家",
 		Capability: CapAuto,
-		Desc:     "真实轻量云专家召唤+使用链（chat 链带 has_expert，已验证：两账号点亮）",
-		run:      runExpertLighthouse,
+		Desc:       "真实轻量云专家召唤+使用链（chat 链带 has_expert，已验证：两账号点亮）",
+		run:        runExpertLighthouse,
 	},
 	{
-		TaskCode: "black_cat",
+		TaskCode:   "black_cat",
 		Name:       "夜猫子活动",
 		Capability: CapAuto,
-		Desc:     "夜猫子：23:00–08:00 窗口内 glm-5.2 对话补足（窗口外提示稍后再试）",
-		Attempt:  true,
-		run:      runBlackCat,
+		Desc:       "夜猫子：23:00–08:00 窗口内 glm-5.2 对话补足（窗口外提示稍后再试）",
+		Attempt:    true,
+		run:        runBlackCat,
 	},
 	{
 		TaskCode: "skill_share", Name: "分享技能给好友", Capability: CapAuto,
@@ -213,60 +220,60 @@ var autoActions = []autoAction{
 		run:  runExpertByID("ex_xQHHD1u5Jkua", "1.2.1", "无畏契约拼豆专家"),
 	},
 	{
-		TaskCode: "school_season",
+		TaskCode:   "school_season",
 		Name:       "校园日活动",
 		Capability: CapAuto,
-		Desc:     "校园日（小程序口径）：accept → mini 对话+activityId 上报 → 领奖（+100c+5e）",
-		run:      runSchoolSeason,
+		Desc:       "校园日（小程序口径）：accept → mini 对话+activityId 上报 → 领奖（+100c+5e）",
+		run:        runSchoolSeason,
 	},
 	{
-		TaskCode: "Sequential_Tasks_1",
+		TaskCode:   "Sequential_Tasks_1",
 		Name:       "小程序对话",
 		Capability: CapAuto,
-		Desc:     "小程序首对话（小程序口径）：accept → mini 对话上报 → 领奖（+100c+5e）",
-		run:      runSequentialChat,
+		Desc:       "小程序首对话（小程序口径）：accept → mini 对话上报 → 领奖（+100c+5e）",
+		run:        runSequentialChat,
 	},
 	{
-		TaskCode: "Sequential_Tasks_2",
+		TaskCode:   "Sequential_Tasks_2",
 		Name:       "小程序专家对话",
 		Capability: CapAuto,
-		Desc:     "小程序选专家对话（小程序口径）：市场专家 id → accept → expert_actual_use 上报 → 领奖（+200c+5e）",
-		run:      runMiniExpert,
+		Desc:       "小程序选专家对话（小程序口径）：市场专家 id → accept → expert_actual_use 上报 → 领奖（+200c+5e）",
+		run:        runMiniExpert,
 	},
 	{
-		TaskCode: "Sequential_Tasks_3",
+		TaskCode:   "Sequential_Tasks_3",
 		Name:       "小程序对话 5 次",
 		Capability: CapAuto,
-		Desc:     "小程序五次对话（小程序口径）：accept → mini 对话上报 ×5（自动补差额）→ 领奖（+300c+5e）",
-		run:      runSequentialChat5,
+		Desc:       "小程序五次对话（小程序口径）：accept → mini 对话上报 ×5（自动补差额）→ 领奖（+300c+5e）",
+		run:        runSequentialChat5,
 	},
 	{
-		TaskCode: "Sequential_Tasks_4",
+		TaskCode:   "Sequential_Tasks_4",
 		Name:       "小程序定时任务",
 		Capability: CapAuto,
-		Desc:     "小程序定时任务（预留，每日零点解锁一环）：accept → 定时任务创建事件（PC 同源）→ 领奖（判据待解锁验证）",
-		run:      runSequentialAutomation,
+		Desc:       "小程序定时任务（预留，每日零点解锁一环）：accept → 定时任务创建事件（PC 同源）→ 领奖（判据待解锁验证）",
+		run:        runSequentialAutomation,
 	},
 	{
-		TaskCode: "Sequential_Tasks_5",
+		TaskCode:   "Sequential_Tasks_5",
 		Name:       "小程序 GLM-5.2",
 		Capability: CapAuto,
-		Desc:     "小程序使用 GLM5.2（预留）：accept → 带模型字段的 mini 对话上报 → 领奖（判据待解锁验证）",
-		run:      runSequentialModelChat,
+		Desc:       "小程序使用 GLM5.2（预留）：accept → 带模型字段的 mini 对话上报 → 领奖（判据待解锁验证）",
+		run:        runSequentialModelChat,
 	},
 	{
-		TaskCode: "Sequential_Tasks_6",
+		TaskCode:   "Sequential_Tasks_6",
 		Name:       "小程序对话 10 次",
 		Capability: CapAuto,
-		Desc:     "小程序十次对话（预留）：accept → mini 对话上报 ×target（自动补差额）→ 领奖",
-		run:      runSequentialChat10,
+		Desc:       "小程序十次对话（预留）：accept → mini 对话上报 ×target（自动补差额）→ 领奖",
+		run:        runSequentialChat10,
 	},
 	{
-		TaskCode: "Sequential_Tasks_7",
+		TaskCode:   "Sequential_Tasks_7",
 		Name:       "PC 灵感功能",
 		Capability: CapAuto,
-		Desc:     "体验灵感功能（预留，疑 PC 口径 +500c+5e）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）",
-		run:      runSequentialPlaybook,
+		Desc:       "体验灵感功能（预留，疑 PC 口径 +500c+5e）：accept → 灵感事件组（PC+mp 双形态）→ 领奖（判据待解锁验证）",
+		run:        runSequentialPlaybook,
 	},
 }
 
@@ -725,13 +732,9 @@ func (p *Panel) accountTaskAuto(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		return
 	}
-	// 企业上下文门控（企业版 / 企业切换会话）：行为事件会被上游静默丢弃或
-	// 直接 403，执行任何成长任务都是零收益白跑（含真实对话配额）——直接拒绝
-	// 并给出修复路径，不再让用户对着「已上报但进度 0/x」猜原因
-	// （见 auth.IsEnterpriseSession）。
-	if a.IsEnterpriseSession() {
-		writeErr(w, http.StatusUnprocessableEntity,
-			"该账号为企业版/企业切换会话（token_source=enterprise_switch），无个人成长体系，成长任务行为事件会被上游忽略；请移除账号后以个人身份重新登录")
+	// 企业版门控：企业版无个人成长体系，成长任务不可用。
+	if !a.SupportsPersonalGrowth() {
+		writeErr(w, http.StatusUnprocessableEntity, noPersonalTaskMessage)
 		return
 	}
 	var body struct {
@@ -967,6 +970,15 @@ func runBuddyApp(p *Panel, a *auth.Auth) (string, error) {
 		return "", err
 	}
 	return "已上报 buddyapp 进入五连事件（同时覆盖 Buddy_App 与 Buddy_App_QQ）", nil
+}
+
+// runBuddyAppClick 完成 Buddy_APP_Click（5.13.2 新版「发现应用」事件组）。
+func runBuddyAppClick(p *Panel, a *auth.Auth) (string, error) {
+	events := upstream.DesktopBuddyAppSequence513("cb_y5Dy46tPQGGWtueMxXbe", "企鹅教师助手")
+	if err := p.cfg.Upstream.ReportDesktopEvent(a, events...); err != nil {
+		return "", err
+	}
+	return "已按 5.13.2 客户端指纹上报「发现应用」事件组", nil
 }
 
 // runAutomationCreate 完成 automation_1（设置自动化任务）。
@@ -1443,12 +1455,9 @@ func (p *Panel) accountTaskAutoAll(w http.ResponseWriter, r *http.Request) {
 	if a == nil {
 		return
 	}
-	// 企业上下文门控：与 accountTaskAuto 同口径（企业版 / 企业切换会话下成长任务
-	// 行为事件被上游静默丢弃，跑全量只会白耗真实对话配额）。「一键完成全部」与
-	// 单任务入口共用同一套动作，必须一并挡上（下游 本项目 吸收本 PR 时发现的缺口）。
-	if a.IsEnterpriseSession() {
-		writeErr(w, http.StatusUnprocessableEntity,
-			"该账号为企业版/企业切换会话（token_source=enterprise_switch），无个人成长体系，成长任务行为事件会被上游忽略；请移除账号后以个人身份重新登录")
+	// 企业版门控：与 accountTaskAuto 同口径（企业版无个人成长体系）。
+	if !a.SupportsPersonalGrowth() {
+		writeErr(w, http.StatusUnprocessableEntity, noPersonalTaskMessage)
 		return
 	}
 	// per-account 互斥（与单任务动作共用一把锁）：重复点击 409。

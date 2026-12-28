@@ -214,3 +214,15 @@ func normalizeFetchResponse(raw []byte, reqURL string) ([]byte, error) {
 	}
 	return out, nil
 }
+
+// requestLevelFailFastKind 报告该类上游错误是否与账号无关（换号必然同样失败）。
+// 检索与网页抓取共用：域级模型路由（14401）、审核与参数错误都是请求本身的属性。
+func requestLevelFailFastKind(kind upstream.ErrKind) bool {
+	switch kind {
+	case upstream.ErrBadParams, upstream.ErrPromptTooLong, upstream.ErrImageInvalid,
+		upstream.ErrModelParamInvalid,
+		upstream.ErrContentBlocked, upstream.ErrModelBlocked:
+		return true
+	}
+	return false
+}
