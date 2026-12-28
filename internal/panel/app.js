@@ -2282,7 +2282,7 @@ async function loadConfig() {
     renderPreferList();
     preferredSources = normalizePreferredSources(cfgLoaded && cfgLoaded.models && cfgLoaded.models.preferred_sources);
     renderPreferredSourceList();
-    if ($('modelMappingInput')) $('modelMappingInput').value = modelMappingText(cfgLoaded && cfgLoaded.models && cfgLoaded.models.model_mapping);
+    loadModelMappingState(cfgLoaded && cfgLoaded.models && cfgLoaded.models.model_mapping);
     $('cfgPath').textContent = d.path || '';
     const f = $('cfgForm');
     for (const [name, path] of Object.entries(CFG_MAP)) {
@@ -2326,19 +2326,40 @@ if ($('preferredSourceList')) $('preferredSourceList').addEventListener('click',
   const k = row.dataset.source; preferredSources = [k, ...preferredSources.filter(x => x !== k)];
   renderPreferredSourceList(); $('cfgNote').textContent = '裸名来源优先级已改，点保存后热生效';
 });
-function modelMappingText(obj) {
-  return Object.entries(obj || {}).map(([k, v]) => k + '=' + v).join('\n');
+let modelMappingState = [];
+function loadModelMappingState(obj) {
+  modelMappingState = Object.entries(obj || {}).map(([from, to]) => ({ from, to: String(to) }));
+  renderModelMappingList();
 }
-function modelMappingFromInput() {
-  const el = $('modelMappingInput'); if (!el) return {};
+function renderModelMappingList() {
+  const box = $('modelMappingList'); if (!box) return;
+  if (!modelMappingState.length) { box.innerHTML = '<div class="hint">还没有映射；点「+ 添加映射」。</div>'; return; }
+  box.innerHTML = modelMappingState.map((m, i) => '<div class="sort-row" data-mm="' + i + '" style="cursor:default">' +
+    '<input class="mf-from" style="flex:1;min-width:0" placeholder="请求模型，如 deepseek-v4-1-flash" value="' + esc(m.from) + '">' +
+    '<span class="sort-state">→</span>' +
+    '<input class="mf-to" style="flex:1;min-width:0" placeholder="上游模型，如 deepseek-v4-1-flash-1214" value="' + esc(m.to) + '">' +
+    '<button type="button" class="xs ghost" data-mm-del="' + i + '">删除</button></div>').join('');
+}
+function collectModelMappingRows() {
   const out = {};
-  for (const line of el.value.split(/\r?\n/)) {
-    const i = line.indexOf('='); if (i < 0) continue;
-    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
-    if (k && v) out[k] = v;
-  }
+  document.querySelectorAll('#modelMappingList .sort-row').forEach(row => {
+    const f = row.querySelector('.mf-from'), t = row.querySelector('.mf-to');
+    if (f && t && f.value.trim() && t.value.trim()) out[f.value.trim()] = t.value.trim();
+  });
   return out;
 }
+if ($('btnModelMappingAdd')) $('btnModelMappingAdd').onclick = () => { modelMappingState.push({ from: '', to: '' }); renderModelMappingList(); };
+if ($('modelMappingList')) $('modelMappingList').addEventListener('click', ev => {
+  const b = ev.target.closest('[data-mm-del]'); if (!b) return;
+  modelMappingState.splice(Number(b.dataset.mmDel), 1); renderModelMappingList();
+});
+if ($('modelMappingList')) $('modelMappingList').addEventListener('input', ev => {
+  const row = ev.target.closest('.sort-row'); if (!row) return;
+  const i = Number(row.dataset.mm); if (modelMappingState[i]) {
+    if (ev.target.classList.contains('mf-from')) modelMappingState[i].from = ev.target.value;
+    if (ev.target.classList.contains('mf-to')) modelMappingState[i].to = ev.target.value;
+  }
+});
 
 function normalizePrefer(v) {
   const key = v && typeof v.key === 'string' ? v.key : '';
@@ -2390,7 +2411,7 @@ function collectConfig() {
   // 选号优先不是表单控件（行式列表），单独塞回 pool.prefer。
   put(out, ['pool', 'prefer'], { key: preferState.key, dir: preferState.dir });
   put(out, ['models', 'preferred_sources'], preferredSources.slice());
-  put(out, ['models', 'model_mapping'], modelMappingFromInput());
+  put(out, ['models', 'model_mapping'], collectModelMappingRows());
   return out;
 }
 /* 保存只提交真正变了的字段（与 NanShare 的 dirty 对比思路一致）：
