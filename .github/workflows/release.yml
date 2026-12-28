@@ -1,25 +1,31 @@
-name: go-binaries
+name: release
 
-# 可运行二进制构建/发布：
-#   - PR / push main → 测试 + 五平台编译验证（产物仅存 artifact，不发布）
-#   - push v* tag    → 同上 + 打包上传到 GitHub Release（zip/tar.gz + checksums）
-# 固化的发布纪律（曾两次人祸，见仓库 HANDOFF）：-s -w 剥离、二进制版本串 == 源码
-# appVersion、tag 版本 == 源码版本（-ci 后缀的测试 tag 豁免，用于演练发布线）。
+# 单 workflow：一次 push 只产生一个 Actions run，镜像和五平台二进制在同一次构建里完成。
+# 单测只在本地跑，CI 不重复跑（本地已跑完再推）。
+#   - push main / 打 v* tag / 手动触发 → 构建 linux/amd64 镜像并推送 GHCR；五平台二进制存 artifact
+#   - push v* tag → 额外创建 GitHub Release（zip/tar.gz + checksums）
+#   - PR 触碰构建相关文件 → 仅构建验证，不推送
+# tag 说明：main 推 latest + main + sha-xxxxxx；v1.2.3 推 1.2.3 / 1.2 / 1
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
     paths:
+      - "Dockerfile"
+      - ".dockerignore"
       - "go.mod"
       - "go.sum"
       - "cmd/**"
       - "internal/**"
+      - "scripts/**"
+      - "*.sh"
       - "config.example.json"
-      - ".github/workflows/go-binaries.yml"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
-# 并发组：PR 按号取消过时构建；push（main/tag）按 commit SHA 分组，同一提交只跑一份。
+# 并发组：PR 按号取消过时构建；push（main/tag）按 commit SHA 分组——
+# 同一提交的 main+tag 只跑一份（后到的 tag 会取消先到的 main）。
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
@@ -27,20 +33,57 @@ concurrency:
 permissions:
   contents: read
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      # 测试文件统一放在 tests/ 镜像目录，由脚本注入临时源码副本后执行；
-      # ubuntu runner 自带 node → panel 包的 JS 运行时冒烟测试会真实执行。
-      - run: ./tests/run.sh go
+env:
+  REGISTRY: ghcr.io
+  # github.repository 自动小写化，得到 ghcr.io/linguo2625469/workbuddy2api-panel
+  IMAGE_NAME: ${{ github.repository_owner }}/wb2api-panel
 
-  build:
-    needs: test
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # 只构建 amd64：arm64 的 QEMU go build 单次约 200 秒，占了大头
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 关闭 provenance attestation：避免 ghcr 页面出现 unknown/unknown 架构条目
+          provenance: false
+
+  binaries:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -102,7 +145,7 @@ jobs:
 
   # 仅 tag 触发：校验 tag == 源码版本（-ci 演练 tag 豁免）→ 汇总资产 → 建 Release
   publish:
-    needs: build
+    needs: binaries
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
