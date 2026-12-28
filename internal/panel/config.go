@@ -10,7 +10,22 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 )
+
+// configEnvLocks 返回由 Docker 环境变量强制覆盖、面板不可编辑的配置路径→变量名。
+// 当前只把设备令牌 SDK 的两个路径字段纳入（WB2A_DEVICE_TOKEN_SDK_DIR/NODE）。
+func configEnvLocks() map[string]string {
+	out := map[string]string{}
+	if strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_SDK_DIR")) != "" {
+		out["upstream.device_token_sdk_dir"] = "WB2A_DEVICE_TOKEN_SDK_DIR"
+	}
+	if strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_NODE")) != "" {
+		out["upstream.device_token_node"] = "WB2A_DEVICE_TOKEN_NODE"
+	}
+	return out
+}
 
 // getConfig 返回当前配置文件内容与路径（前端按 schema 渲染表单）。
 func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
@@ -24,9 +39,10 @@ func (p *Panel) getConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"path":   p.cfg.ConfigPath,
-		"config": cfg,
+		"ok":         true,
+		"path":       p.cfg.ConfigPath,
+		"config":     cfg,
+		"env_locked": configEnvLocks(),
 	})
 }
 

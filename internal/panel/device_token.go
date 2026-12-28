@@ -80,6 +80,16 @@ func (p *Panel) deviceTokenRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, deviceTokenStatusMap(p.cfg.Upstream.DeviceTokenStatus()))
 }
 
+// deviceTokenRun 手动立即执行一次内置 SDK 供给器取 token（面板「立即获取」按钮）。
+// SDK 调用是异步的，返回后前端轮询 device_token 状态看上次/下次时间变化。
+func (p *Panel) deviceTokenRun(w http.ResponseWriter, r *http.Request) {
+	if err := p.cfg.Upstream.TriggerDeviceTokenFeederNow(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "triggered": true})
+}
+
 func (p *Panel) accountDeviceTokenStatus(w http.ResponseWriter, r *http.Request) {
 	a := p.cfg.Pool.AuthByUID(r.PathValue("uid"))
 	if a == nil {

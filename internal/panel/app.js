@@ -5,7 +5,7 @@ const LS_KEY = 'wb2api.key', LS_THEME = 'wb2api.theme';
 const LS_EXP_FOLD = 'wb2api.expfold.v1';
 let theme = localStorage.getItem(LS_THEME) || 'auto';   // auto | light | dark
 let view = 'accounts';
-let overviewData = null, cfgLoaded = null;
+let overviewData = null, cfgLoaded = null, cfgEnvLocked = {};
 let cfgSnapshot = null;   // loadConfig 回填后的 collectConfig 快照，用来判断保存时是否真有改动
 /* 代理池视图状态：代理快照、编辑中的代理、正在内联改名的账号。 */
 let proxyData = null, proxyLoading = false, proxyEditID = '', editingNameUID = '', editingConcUID = '', editingPriUID = '';
@@ -2208,6 +2208,7 @@ const CFG_MAP = {
   ttl: ['session_sticky', 'ttl'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
+  device_token_sdk_dir: ['upstream', 'device_token_sdk_dir'], device_token_node: ['upstream', 'device_token_node'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'], prompt_fallback: ['prompt', 'fallback'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
@@ -2259,6 +2260,7 @@ async function loadConfig() {
   try {
     const d = await api('config');
     cfgLoaded = d.config;
+    cfgEnvLocked = d.env_locked || {};
     applyModelLocksPosition(cfgLoaded && cfgLoaded.panel && cfgLoaded.panel.model_locks_position);
     preferState = normalizePrefer(cfgLoaded && cfgLoaded.pool && cfgLoaded.pool.prefer);
     renderPreferList();
@@ -2271,12 +2273,69 @@ async function loadConfig() {
       if (el.type === 'checkbox') el.checked = !!v;
       else if (Array.isArray(v)) el.value = v.join(', ');
       else el.value = v == null ? (name.startsWith('strategy_') ? 'weighted_random' : '') : v;
+      const lockedBy = cfgEnvLocked[path.join('.')] || '';
+      el.disabled = !!lockedBy;
+      el.title = lockedBy ? ('由 Docker 环境变量 ' + lockedBy + ' 提供，面板不可修改') : '';
+    }
+    const lh = $('dtEnvLockHint');
+    if (lh) {
+      const ks = Object.keys(cfgEnvLocked);
+      lh.hidden = !ks.length;
+      lh.textContent = ks.length ? '以下由环境变量提供并锁定（灰色不可改）：' + ks.map(k => k + ' ← ' + cfgEnvLocked[k]).join('；') : '';
     }
     markDurationFields(); // 回填后重置校验态（清掉残留红框；现值来自后端必然合法）
     cfgSnapshot = JSON.stringify(collectConfig());
     $('cfgNote').textContent = '';
+    loadDeviceTokenStatus();
   } catch (e) { toast('读取配置失败：' + e.message, 'err'); }
 }
+
+function dtAbs(v) {
+  if (!v) return '—';
+  const d = new Date(v);
+  return isNaN(d) ? v : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function dtRel(v) {
+  if (!v) return '';
+  const s = (new Date(v) - Date.now()) / 1000;
+  if (s > 0) return s < 60 ? Math.round(s) + ' 秒后' : s < 3600 ? Math.round(s / 60) + ' 分钟后' : Math.round(s / 3600) + ' 小时后';
+  return ago(v);
+}
+async function loadDeviceTokenStatus() {
+  const box = $('dtStatus');
+  if (!box) return;
+  try {
+    const d = await api('device_token');
+    const a = d.auto || {};
+    const sum = $('dtSummary'), er = $('dtError');
+    if (sum) sum.textContent = a.enabled
+      ? ('已启用 · 当前令牌' + (d.ready ? ('就绪（' + (d.token_len || 0) + ' 字节）') : '未就绪'))
+      : '未启用（未配置 SDK 目录）';
+    if (er) er.textContent = a.last_error ? ('最近错误：' + a.last_error) : '';
+    if (!a.enabled) { box.innerHTML = ''; return; }
+    const iv = a.interval_seconds ? Math.round(a.interval_seconds / 60) + ' 分钟' : '—';
+    const cards = [
+      ['上次尝试', dtAbs(a.last_attempt_at), dtRel(a.last_attempt_at)],
+      ['上次成功', dtAbs(a.last_success_at), dtRel(a.last_success_at)],
+      ['下次尝试', dtAbs(a.next_attempt_at), dtRel(a.next_attempt_at)],
+      ['刷新间隔', iv, '失败 ' + (a.retry_seconds || '—') + 's 重试'],
+    ];
+    box.innerHTML = cards.map(c => '<div class="stat"><div class="v">' + esc(c[1] || '—') + '</div><div class="k">' + esc(c[0]) + (c[2] ? ' · ' + esc(c[2]) : '') + '</div></div>').join('');
+  } catch (e) {
+    if ($('dtSummary')) $('dtSummary').textContent = '状态读取失败';
+  }
+}
+if ($('btnDeviceTokenRun')) $('btnDeviceTokenRun').onclick = async () => {
+  const b = $('btnDeviceTokenRun');
+  b.disabled = true; b.textContent = '获取中…';
+  try {
+    await api('device_token/run', { method: 'POST' });
+    toast('已触发 SDK 获取，几秒后刷新状态', 'ok');
+    setTimeout(loadDeviceTokenStatus, 800);
+    setTimeout(loadDeviceTokenStatus, 4000);
+  } catch (e) { toast(e.message, 'err'); }
+  finally { b.disabled = false; b.textContent = '立即获取'; }
+};
 /* ── 选号优先（行式列表，点一行切换 降序 → 升序 → 取消） ───────────── */
 const PREFER_FIELDS = [
   ['expiring', '快过期积分'],
@@ -2319,7 +2378,7 @@ function collectConfig() {
   const f = $('cfgForm'), out = {};
   for (const [name, path] of Object.entries(CFG_MAP)) {
     const el = f.elements[name];
-    if (!el) continue;
+    if (!el || el.disabled) continue;
     let v;
     if (el.type === 'checkbox') v = el.checked;
     else if (el.type === 'number') { v = el.value.trim() === '' ? undefined : Number(el.value); }
@@ -3422,6 +3481,7 @@ if ($('tqConc')) $('tqConc').onchange = async () => {
 };
 // 任务中心可见时 3 秒刷一次队列汇总
 setInterval(() => { if (view === 'taskscenter' && !document.getElementById('view-taskscenter').hidden) loadTaskQueues(); }, 3000);
+setInterval(() => { if (view === 'config' && !document.getElementById('view-config').hidden) loadDeviceTokenStatus(); }, 5000);
 // 扫描结果 → 分组条目（无执行状态）
 function groupItems(d) {
   const groups = [];

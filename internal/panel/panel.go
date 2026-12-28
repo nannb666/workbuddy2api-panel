@@ -310,6 +310,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("PUT /panel/api/device_token", p.withAuth(p.deviceTokenSet))
 	p.mux.HandleFunc("DELETE /panel/api/device_token", p.withAuth(p.deviceTokenClear))
 	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.withAuth(p.deviceTokenRefresh))
+	p.mux.HandleFunc("POST /panel/api/device_token/run", p.withAuth(p.deviceTokenRun))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenStatus))
 	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenSet))
 	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.withAuth(p.accountDeviceTokenClear))

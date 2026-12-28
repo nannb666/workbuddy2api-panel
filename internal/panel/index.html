@@ -1352,6 +1352,26 @@ socks5://user:pass@host:port"></textarea></label>
           </div>
         </div>
 
+        <div class="box">
+          <header><h3>X-Device-Token SDK 供给器 <span class="hint" id="dtSummary">—</span></h3>
+            <span class="grow"></span>
+            <button type="button" class="xs" id="btnDeviceTokenRun">立即获取</button></header>
+          <div class="pad">
+            <div class="grid2">
+              <label class="fld"><span class="lb">SDK 目录</span>
+                <input name="device_token_sdk_dir" placeholder="/app/turing-sdk/sdk">
+                <span class="hint">宿主机挂载的官方 WorkBuddy turing-sdk 目录；留空 = 关闭内置供给器</span></label>
+              <label class="fld"><span class="lb">Node 可执行文件</span>
+                <input name="device_token_node" placeholder="/app/turing-sdk/node.exe">
+                <span class="hint">运行 SDK 的 node / WorkBuddy-app 可执行文件；留空 = PATH 里的 node</span></label>
+            </div>
+            <div class="hint" id="dtEnvLockHint" hidden></div>
+            <div class="hint">固定节奏：每 4 分钟获取一次，失败 1 分钟重试，单次超时 120 秒，推送有效期 15 分钟。</div>
+            <div class="kpis k4" id="dtStatus"></div>
+            <div class="hint" id="dtError" style="color:var(--bad)"></div>
+          </div>
+        </div>
+
         <div class="savebar">
           <span class="grow"></span>
           <span class="restart-note" id="cfgNote"></span>

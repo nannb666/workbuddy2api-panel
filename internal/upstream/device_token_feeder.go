@@ -32,13 +32,18 @@ const (
 
 // DeviceTokenAutoStatus 内置供给器的脱敏状态（不含令牌正文）。
 type DeviceTokenAutoStatus struct {
-	Enabled       bool   `json:"enabled"`
-	SDKDir        string `json:"sdk_dir,omitempty"`
-	Node          string `json:"node,omitempty"`
-	LastAttemptAt string `json:"last_attempt_at,omitempty"`
-	LastSuccessAt string `json:"last_success_at,omitempty"`
-	NextAttemptAt string `json:"next_attempt_at,omitempty"`
-	LastError     string `json:"last_error,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	SDKDir          string `json:"sdk_dir,omitempty"`
+	Node            string `json:"node,omitempty"`
+	LastAttemptAt   string `json:"last_attempt_at,omitempty"`
+	LastSuccessAt   string `json:"last_success_at,omitempty"`
+	NextAttemptAt   string `json:"next_attempt_at,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+	IntervalSeconds int    `json:"interval_seconds"`
+	RetrySeconds    int    `json:"retry_seconds"`
+	TimeoutSeconds  int    `json:"timeout_seconds"`
+	PushTTLSeconds  int    `json:"push_ttl_seconds"`
+	PollSeconds     int    `json:"poll_seconds"`
 }
 
 type deviceTokenFeeder struct {
@@ -49,6 +54,7 @@ type deviceTokenFeeder struct {
 	lastSuccess   time.Time
 	lastErr       string
 	loggedSuccess bool
+	running       bool
 }
 
 func formatFeederTime(t time.Time) string {
@@ -69,13 +75,18 @@ func (c *Client) deviceTokenAutoStatus() *DeviceTokenAutoStatus {
 		return nil
 	}
 	return &DeviceTokenAutoStatus{
-		Enabled:       o.DeviceTokenSDKDir != "",
-		SDKDir:        o.DeviceTokenSDKDir,
-		Node:          o.DeviceTokenNode,
-		LastAttemptAt: formatFeederTime(c.deviceTokenFeeder.lastAttempt),
-		LastSuccessAt: formatFeederTime(c.deviceTokenFeeder.lastSuccess),
-		NextAttemptAt: formatFeederTime(c.deviceTokenFeeder.next),
-		LastError:     c.deviceTokenFeeder.lastErr,
+		Enabled:         o.DeviceTokenSDKDir != "",
+		SDKDir:          o.DeviceTokenSDKDir,
+		Node:            o.DeviceTokenNode,
+		LastAttemptAt:   formatFeederTime(c.deviceTokenFeeder.lastAttempt),
+		LastSuccessAt:   formatFeederTime(c.deviceTokenFeeder.lastSuccess),
+		NextAttemptAt:   formatFeederTime(c.deviceTokenFeeder.next),
+		LastError:       c.deviceTokenFeeder.lastErr,
+		IntervalSeconds: int(deviceTokenFeederInterval / time.Second),
+		RetrySeconds:    int(deviceTokenFeederRetry / time.Second),
+		TimeoutSeconds:  int(deviceTokenFeederTimeout / time.Second),
+		PushTTLSeconds:  int(deviceTokenFeederPushTTL / time.Second),
+		PollSeconds:     int(deviceTokenFeederPoll / time.Second),
 	}
 }
 
@@ -109,10 +120,11 @@ func (c *Client) tryDeviceTokenFeeder(ctx context.Context) {
 		c.deviceTokenFeeder.next = time.Time{}
 		c.deviceTokenFeeder.lastErr = ""
 	}
-	if now.Before(c.deviceTokenFeeder.next) {
+	if c.deviceTokenFeeder.running || now.Before(c.deviceTokenFeeder.next) {
 		c.deviceTokenFeeder.mu.Unlock()
 		return
 	}
+	c.deviceTokenFeeder.running = true
 	c.deviceTokenFeeder.lastAttempt = now
 	c.deviceTokenFeeder.mu.Unlock()
 
@@ -122,6 +134,7 @@ func (c *Client) tryDeviceTokenFeeder(ctx context.Context) {
 	done := time.Now()
 
 	c.deviceTokenFeeder.mu.Lock()
+	c.deviceTokenFeeder.running = false
 	defer c.deviceTokenFeeder.mu.Unlock()
 	if err != nil {
 		c.deviceTokenFeeder.lastErr = truncate(err.Error(), 300)
@@ -141,6 +154,23 @@ func (c *Client) tryDeviceTokenFeeder(ctx context.Context) {
 		log.Printf("[device-token] 内置 SDK 供给器已生成令牌（长度 %d，%s 后刷新）", len(tok), deviceTokenFeederInterval)
 		c.deviceTokenFeeder.loggedSuccess = true
 	}
+}
+
+// TriggerDeviceTokenFeederNow 手动立即执行一次 SDK 获取（面板「立即获取」按钮）。
+// 已有一次获取进行中时 tryDeviceTokenFeeder 会直接返回，状态接口照常可读。
+func (c *Client) TriggerDeviceTokenFeederNow() error {
+	if c == nil {
+		return errors.New("device token feeder unavailable")
+	}
+	o := c.Options()
+	if strings.TrimSpace(o.DeviceTokenSDKDir) == "" {
+		return errors.New("device_token_sdk_dir 未配置")
+	}
+	c.deviceTokenFeeder.mu.Lock()
+	c.deviceTokenFeeder.next = time.Time{}
+	c.deviceTokenFeeder.mu.Unlock()
+	go c.tryDeviceTokenFeeder(context.Background())
+	return nil
 }
 
 func (c *Client) fetchDeviceTokenViaSDK(ctx context.Context, nodeExe, sdkDir, version string) (string, error) {
