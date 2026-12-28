@@ -19,9 +19,10 @@ on:
       - ".github/workflows/go-binaries.yml"
   workflow_dispatch:
 
+# 并发组：PR 按号取消过时构建；push（main/tag）按 commit SHA 分组，同一提交只跑一份。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
