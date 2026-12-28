@@ -2498,15 +2498,14 @@ function openAdd() {
   $('importDone').hidden = true; $('importErr').hidden = true;
   $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true;
   $('btnStartLogin').hidden = false; $('btnStartLogin').disabled = false;
+  if ($('addXhxCallback')) $('addXhxCallback').hidden = true;
+  if ($('addPoll')) $('addPoll').hidden = false;
   stopPoll();
 }
 function switchAddTab(tab) {
   document.querySelectorAll('#addTabs .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('addTabLogin').hidden = tab !== 'login';
   $('addTabImport').hidden = tab !== 'import';
-  if ($('addTabXhx')) $('addTabXhx').hidden = tab !== 'xhx';
-  if ($('btnStartLogin')) $('btnStartLogin').hidden = tab === 'xhx' || !!loginState;
-  if (tab === 'xhx') { $('btnCopyUrl').hidden = true; $('btnOpenUrl').hidden = true; }
 }
 document.querySelectorAll('#addTabs .tab').forEach(b => {
   b.onclick = () => switchAddTab(b.dataset.tab);
@@ -2515,6 +2514,18 @@ function startAddLogin() {
   const realm = (document.querySelector('input[name="addRealm"]:checked') || {}).value || 'cn';
   $('btnStartLogin').disabled = true;
   $('addLoad').hidden = false; $('addErr').hidden = true;
+  if (realm === 'xhx') {
+    api('xhx/login/url').then(r => {
+      $('addUrl').textContent = r.url;
+      $('addPick').hidden = true;
+      $('addLoad').hidden = true; $('addReady').hidden = false;
+      $('btnStartLogin').hidden = true;
+      $('btnCopyUrl').hidden = false; $('btnOpenUrl').hidden = false;
+      if ($('addPoll')) $('addPoll').hidden = true;
+      if ($('addXhxCallback')) $('addXhxCallback').hidden = false;
+    }).catch(e => { $('addLoad').hidden = true; $('btnStartLogin').disabled = false; $('addErr').hidden = false; $('addErr').textContent = e.message; });
+    return;
+  }
   api('login/start', { method: 'POST', body: JSON.stringify({ realm }) }).then(r => {
     loginState = r.state;
     $('addUrl').textContent = r.url;
@@ -5024,10 +5035,6 @@ if ($('btnXhxBalanceAll')) $('btnXhxBalanceAll').onclick = () => xhxBatchRun('ba
 if ($('xhxBatchClose')) $('xhxBatchClose').onclick = () => $('xhxBatchBox').hidden = true;
 
 
-if ($('btnXhxOAuthOpen')) $('btnXhxOAuthOpen').onclick = async () => {
-  try { const r = await api('xhx/login/url'); window.open(r.url, '_blank', 'noopener'); }
-  catch (e) { toast('获取小浣熊授权链接失败：' + e.message, 'err'); }
-};
 if ($('btnXhxCallbackSubmit')) $('btnXhxCallbackSubmit').onclick = async () => {
   const text = ($('xhxCallbackInput') || {}).value || '';
   if (!text.trim()) return toast('请粘贴小浣熊回调链接', 'err');
