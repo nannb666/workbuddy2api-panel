@@ -394,7 +394,7 @@ func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *Handler) healthz(w http.ResponseWriter, r *http.Request) {
 	total, healthy, _, _, _ := h.cfg.Pool.CountsDetailed()
-	// 用 ServableNow 判定：healthy>0 但全占满在途时 chat 会 503，探活必须同口径，
+	// 用 ServableNow 判定：healthy>0 但全占满并发时 chat 会 503，探活必须同口径，
 	// 否则负载均衡器会把流量持续打进无法受理的实例。
 	status := http.StatusOK
 	if !h.cfg.Pool.ServableNow() {
@@ -915,7 +915,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	// 跨域回退（issue #135）：只有裸模型名 + 显式开启 pool.cross_domain_fallback 时生效。
 	// 语义 = 「裸名不绑定单一域」：首选域（裸名默认 cn）选不到可用号（账号级冷却/熔断/
-	// 在途占满，或该域账号对这个模型 11102 后进入模型级负缓存）时，改用另一域再选一次；
+	// 并发占满，或该域账号对这个模型 11102 后进入模型级负缓存）时，改用另一域再选一次；
 	// 显式 cn:/global: 前缀保持原语义，永不回退。
 	crossRealm := !realmExplicit && h.cfg.Pool.CrossDomainFallback()
 
@@ -1036,7 +1036,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 同理）。11133「模型不支持图片」指向的前提。
 	reqHasImage := hasImagePart(body)
 
-	// 在途租约：成功选中即占名额；函数出口（含成功 return 与 panic）统一释放。
+	// 并发租约：成功选中即占名额；函数出口（含成功 return 与 panic）统一释放。
 	var heldUID string
 	defer func() {
 		if heldUID != "" {
@@ -1572,7 +1572,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 			// 请求体解析失败（11101）：与 11115 / 图片无效同一哲学——同一 body 换任何
 			// 账号都是同样的解析结果，轮转只会放大无效请求（每号一次上游调用 +
-			// rotateBackoff 占用在途名额）。更要紧的是：继续轮转后末端会落到
+			// rotateBackoff 占用并发名额）。更要紧的是：继续轮转后末端会落到
 			// 「其余保持 503」，把确定失败的请求伪装成"账号不可用、稍后再试"，
 			// 客户端于是对必然失败的请求无限重试。立即透传上游原文回 400。
 			if kind == upstream.ErrBadParams {

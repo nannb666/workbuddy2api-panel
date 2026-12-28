@@ -1433,7 +1433,7 @@ func TestWeightTopFiveSelectionChanges(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// T4 在途租约（单账号并发上限）
+// T4 并发租约（单账号并发上限）
 // ---------------------------------------------------------------------------
 
 func TestAcquireReleaseLifecycle(t *testing.T) {
@@ -1518,7 +1518,7 @@ func TestInFlightCountNotExceedLimit(t *testing.T) {
 	p.Add(&auth.Auth{UID: "u1"})
 	p.SetDefaultConcurrency(2)
 
-	// 并发 50 次 acquire：CAS 保证任一时刻在途数不超上限；每次成功后立即 release。
+	// 并发 50 次 acquire：CAS 保证任一时刻并发数不超上限；每次成功后立即 release。
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
@@ -1551,7 +1551,7 @@ func TestInFlightCountNotExceedLimit(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLoadLegacyStateFile(t *testing.T) {
-	// 旧 state.json 只含 credits/until/disabled 等老字段，缺熔断/在途/成功率新字段。
+	// 旧 state.json 只含 credits/until/disabled 等老字段，缺熔断/并发/成功率新字段。
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "state.json")
 	legacy := `{"accounts":{"legacy":{"credits":123,"until":"2027-01-01T04:00:00+08:00","cool_kind":1,"reason":"余额不足"}}}`

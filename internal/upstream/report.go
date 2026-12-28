@@ -82,7 +82,7 @@ func isTransientBillingErr(err error) bool {
 
 // retryBillingTransient 对签到/余额这类低频维护调用做瞬时错误有界重试：
 // 最多补打 2 次（间隔 2s、4s），首次成功或非瞬时错误立即返回。chat 热路径
-// 不用本策略——它有自己的换号轮转语义，重试会放大在途请求。
+// 不用本策略——它有自己的换号轮转语义，重试会放大并发请求。
 func (c *Client) retryBillingTransient(fn func() error) error {
 	err := fn()
 	if err == nil || !isTransientBillingErr(err) {

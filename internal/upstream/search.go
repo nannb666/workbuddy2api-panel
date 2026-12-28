@@ -35,7 +35,7 @@ const (
 
 	// searchTimeout 搜索请求整体超时，对齐官方 WEB_SEARCH_TIMEOUT_MS（2e4）。
 	// 必须显式设置：搜索是同步 JSON 请求（非流式），上游 hang 时若无超时会一直占用
-	// 在途租约，把账号池名额耗光。
+	// 并发租约，把账号池名额耗光。
 	searchTimeout = 20 * time.Second
 
 	// SearchDefaultMaxResults 默认返回条数 = 官方硬编码值（buildRequestBody 固定 5）。

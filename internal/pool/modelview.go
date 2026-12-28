@@ -21,14 +21,14 @@ type ModelLockRow struct {
 	// Total 该域**参与选号**的账号数（禁用/暂停号不计，与 ModelBlocked 同口径），
 	// 作为「可选 / 总数」的分母。
 	Total int `json:"total"`
-	// Servable 此刻真正能服务该模型的账号数（healthyForModel 且未在途占满）。
+	// Servable 此刻真正能服务该模型的账号数（healthyForModel 且未并发占满）。
 	Servable int `json:"servable"`
 	// Locked 因该模型自身冷却被挡的账号数。
 	Locked int `json:"locked"`
 	// State 聚合状态：
 	//   - locked  ：全部参与选号的账号都被该模型冷却挡住（换模型或等解锁才有用，
 	//               与 ModelBlocked 的 Blocked 同口径）；
-	//   - starved ：此刻没有号能服务，但不是模型冷却造成的（账号级冷却/熔断/在途占满）
+	//   - starved ：此刻没有号能服务，但不是模型冷却造成的（账号级冷却/熔断/并发占满）
 	//               ——等一下就会好，与模型无关；
 	//   - partial ：仍有号能服务该模型，只是部分号被锁。
 	State string `json:"state"`

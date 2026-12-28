@@ -294,7 +294,7 @@ type closeIdler interface {
 // 分支），而非 applyErrorPolicy。
 //
 // 关闭是 best-effort：rt 为 nil 或未实现 closeIdler（如测试注入的 rtFunc）时
-// 静默跳过。CloseIdleConnections 只关空闲连接，不影响在途请求；瞬时代价是
+// 静默跳过。CloseIdleConnections 只关空闲连接，不影响并发请求；瞬时代价是
 // 下个请求多一次 TCP+TLS 握手，与半死连接被复用卡 60s 的风险完全不成比例。
 func roundTripCloseIdle(rt http.RoundTripper) {
 	if rt == nil {

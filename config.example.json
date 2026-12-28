@@ -144,9 +144,6 @@
       "origin": "",
       "client_version": ""
     },
-    "pool": {
-      "max_in_flight": 3
-    },
     "device": {
       "chat_send_device_id": false
     }

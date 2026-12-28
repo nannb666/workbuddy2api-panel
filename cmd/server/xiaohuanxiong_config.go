@@ -28,10 +28,6 @@ type XiaohuanxiongConfig struct {
 		IdleTimeoutSeconds   int    `json:"idle_timeout_seconds"`
 	} `json:"upstream"`
 
-	Pool struct {
-		MaxInFlight int `json:"max_in_flight"`
-	} `json:"pool"`
-
 	Device struct {
 		// ChatSendDeviceID：chat 请求是否带 X-Client-Device-ID。xhx2api 带、hub 明确不带，
 		// 这是当前最大冲突项；默认 false（按 hub）先用开关保留 A/B 能力。
@@ -49,7 +45,6 @@ func defaultXiaohuanxiongConfig() XiaohuanxiongConfig {
 	x.Upstream.TimeoutSeconds = 120
 	x.Upstream.HeaderTimeoutSeconds = 120
 	x.Upstream.IdleTimeoutSeconds = 300
-	x.Pool.MaxInFlight = 3
 	return x
 }
 
@@ -89,9 +84,6 @@ func (x *XiaohuanxiongConfig) normalize(mainAuthDir, mainStateFile string) error
 	}
 	if x.Upstream.IdleTimeoutSeconds <= 0 {
 		x.Upstream.IdleTimeoutSeconds = 300
-	}
-	if x.Pool.MaxInFlight <= 0 {
-		x.Pool.MaxInFlight = 3
 	}
 	return nil
 }

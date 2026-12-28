@@ -36,7 +36,7 @@ type PreferRule struct {
 //
 // 键白名单与 internal/panel/app.js 的 ACC_SORT_KEYS 一一对应（跨语言常量，
 // 改一处必须改另一处）：name 账号名 / credits 积分 / ratio 剩余比例 /
-// success 成功数 / priority 优先级 / concurrency 当前在途并发 /
+// success 成功数 / priority 优先级 / concurrency 当前并发并发 /
 // requests 请求次数 / tokens 总 Token / last_success 最近成功时间。
 // 非法键在 normalize 阶段归零（= 默认顺序），避免旧版本残留键把表格排坏。
 type AccountSort struct {
@@ -317,7 +317,7 @@ type Config struct {
 		CreditFloor int64 `json:"credit_floor"`
 		// CrossDomainFallback 裸模型名跨域回退开关（issue #135），默认 true。
 		// 开启后：请求模型名不带 realm 前缀时，首选域（pool.preferred_realm）选不到可用
-		// 账号（账号级冷却/熔断/在途占满，或该域账号对这个模型 11102 后进入模型级负缓存）
+		// 账号（账号级冷却/熔断/并发占满，或该域账号对这个模型 11102 后进入模型级负缓存）
 		// 会自动改用另一域再选一次；显式 cn:/global: 前缀不受影响，行为与引入前完全一致。
 		// 语义取舍：跨域会消耗另一个域的额度，属策略选择；本 本项目 默认开启（客户端只写
 		// 一个模型名即可跟随账号池），需要严格锁域时显式关掉即可。
@@ -730,10 +730,12 @@ func (c *Config) normalize() error {
 	if c.Pool.CreditFloor < 0 {
 		c.Pool.CreditFloor = 0
 	}
-	// 裸名首选域：只认 cn/global（大小写不敏感），空值或非法值一律回落 cn（国内优先）。
+	// 裸名首选来源：cn/global/xhx（大小写不敏感），空值或非法值一律回落 cn（国内优先）。
 	switch strings.ToLower(strings.TrimSpace(c.Pool.PreferredRealm)) {
 	case "global":
 		c.Pool.PreferredRealm = "global"
+	case "xhx":
+		c.Pool.PreferredRealm = "xhx"
 	default:
 		c.Pool.PreferredRealm = "cn"
 	}
@@ -750,7 +752,7 @@ func (c *Config) normalize() error {
 	if c.Pool.DegradeCooldownMax == "" {
 		c.Pool.DegradeCooldownMax = "2h"
 	}
-	// global 在途分档已改为每账号并发（默认国内 3 / 国际 2，账号可覆盖）。
+	// global 并发分档已改为每账号并发（默认国内 3 / 国际 2，账号可覆盖）。
 	if c.Pool.IdleWeightPerHour <= 0 {
 		c.Pool.IdleWeightPerHour = 0.5
 	}

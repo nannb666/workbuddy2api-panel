@@ -661,7 +661,7 @@ func TestChatStickyFullFallsBackToRotation(t *testing.T) {
 		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
 		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
 	)
-	// bad 占满唯一在途名额：PickByUID 返回 nil（healthy 但 inFlight 满）→ 临时借用 good。
+	// bad 占满唯一并发名额：PickByUID 返回 nil（healthy 但 inFlight 满）→ 临时借用 good。
 	p.SetDefaultConcurrency(1)
 	p.Acquire("bad")
 
@@ -1312,7 +1312,7 @@ func TestStatusEndpoint(t *testing.T) {
 	}
 }
 
-// TestStatusInFlightFull /status 透出满载计数：healthy 且占满在途的账号数。
+// TestStatusInFlightFull /status 透出满载计数：healthy 且占满并发的账号数。
 func TestStatusInFlightFull(t *testing.T) {
 	p := testPoolWith(
 		&auth.Auth{UID: "full", AccessToken: "at", ExpiresAt: 9999999999},
@@ -1420,12 +1420,12 @@ func TestHealthz503WhenNoHealthy(t *testing.T) {
 	}
 }
 
-// TestHealthz503WhenAllInFlightFull 全部账号 healthy 但都占满在途 → 503（与 chat 同口径），
+// TestHealthz503WhenAllInFlightFull 全部账号 healthy 但都占满并发 → 503（与 chat 同口径），
 // 且 healthy 语义未变（仍为 1）：满载不是状态机健康维度的变化，是探活口径单独叠加。
 func TestHealthz503WhenAllInFlightFull(t *testing.T) {
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at", ExpiresAt: 9999999999})
 	p.SetDefaultConcurrency(1)
-	p.Acquire("u1") // 占满唯一在途名额
+	p.Acquire("u1") // 占满唯一并发名额
 	defer p.Release("u1")
 
 	if p.ServableNow() {
@@ -1441,7 +1441,7 @@ func TestHealthz503WhenAllInFlightFull(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("healthz not json: %v body=%s", err, rec.Body)
 	}
-	// healthy 语义未变：账号仍是 healthy（只占满在途，非冷却/禁用）。
+	// healthy 语义未变：账号仍是 healthy（只占满并发，非冷却/禁用）。
 	if resp["healthy"] != float64(1) || resp["total"] != float64(1) {
 		t.Errorf("healthz json=%v want healthy=1 total=1 (healthy semantics unchanged)", resp)
 	}

@@ -150,7 +150,7 @@ func (h *Handler) probeVideoTask(taskID string) (upstream.VideoTaskState, string
 		return upstream.VideoTaskState{}, "", "", errVideoProbeSkipped
 	}
 	// 候选 = 两域所有未禁用的账号（按 UID 排序，游标才有稳定含义）；域未知，所以不分域。
-	// 不用 AvailableUIDsForRealm：它会剔除冷却中 / 在途占满的账号，名单随时抖动，游标就失去意义，
+	// 不用 AvailableUIDsForRealm：它会剔除冷却中 / 并发占满的账号，名单随时抖动，游标就失去意义，
 	// 而提交任务的账号恰好忙着（刚提交过）的可能性并不低。
 	uids := h.probeCandidates()
 	if len(uids) == 0 {

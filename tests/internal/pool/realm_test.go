@@ -84,7 +84,7 @@ func TestWeightedAvailableUIDsForModelRealm(t *testing.T) {
 		t.Fatalf("weighted cn candidates=%v want %v", got, want)
 	}
 
-	// 在途满载账号不进入候选，快过期权重不得突破现有并发上限。
+	// 并发满载账号不进入候选，快过期权重不得突破现有并发上限。
 	p.SetDefaultConcurrency(1)
 	if !p.Acquire("cn2") {
 		t.Fatal("failed to acquire cn2")

@@ -21,7 +21,7 @@ import (
 // keyTTL 粘性会话镜像 + 状态快照的默认 TTL（redis 侧兜底，防脏数据长期滞留）。
 const keyTTL = 7 * 24 * time.Hour
 
-// writeConcurrencyLimit fire-and-forget 异步写的在途上限（发现 4：写 goroutine
+// writeConcurrencyLimit fire-and-forget 异步写的并发上限（发现 4：写 goroutine
 // 无信号量限制，高写入速率下可瞬时堆积）。超过的排队不丢弃——写语义不变（见 goWrite）。
 const writeConcurrencyLimit = 8
 
@@ -104,12 +104,12 @@ func normalizeURL(url, token string) string {
 // Upstash 真实现：redis.Client 封装。
 //
 // 写并发上限（发现 4）：三个异步写共享 sem（cap=writeConcurrencyLimit 的信号量），
-// 在途写超过上限时新写排队不丢弃——语义仍是 fire-and-forget，只是把"无限堆积"
+// 并发写超过上限时新写排队不丢弃——语义仍是 fire-and-forget，只是把"无限堆积"
 // 收敛为"有界排队"。Close 前已提交的写（含排队中）保证执行完，Close 后新提交
 // 的写直接丢弃。
 type Upstash struct {
 	client *redis.Client
-	// sem 写信号量（有界在途写）。cap=1 时退化为串行写，供测试观察调度语义。
+	// sem 写信号量（有界并发写）。cap=1 时退化为串行写，供测试观察调度语义。
 	sem chan struct{}
 	// done 关停标志（Close 关闭）。sem 与 done 由 New 初始化；测试可直接构造
 	//（client=nil，goWrite/Close 不触网络）。
@@ -168,7 +168,7 @@ func (u *Upstash) closeOnceGuard() {
 func (u *Upstash) Close() error {
 	u.closeOnceGuard()
 	// 先关 done 再等 wg：与 goWrite 的 submitMu 互斥后，此时「已提交的写」集合
-	// 已冻结（此后新提交的直接丢弃），wg.Wait 排空即覆盖在途 + 排队两层——
+	// 已冻结（此后新提交的直接丢弃），wg.Wait 排空即覆盖并发 + 排队两层——
 	// 原 sem 探测法在排队写尚未跑到抢槽点时会误判已排空（83d18ae 竞态）。
 	u.submitMu.Lock()
 	u.closeOnce.Do(func() { close(u.done) })
@@ -179,7 +179,7 @@ func (u *Upstash) Close() error {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		// 兜底超时（单写上限 5s，10s 富余）：卡死的写不应阻塞进程退出。
-		log.Printf("[redisstore] WARN: Close 等待在途写超时，放弃（镜像可能未写完）")
+		log.Printf("[redisstore] WARN: Close 等待并发写超时，放弃（镜像可能未写完）")
 	}
 	return u.closeClient()
 }

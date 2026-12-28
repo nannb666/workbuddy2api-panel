@@ -102,7 +102,7 @@ type videoTaskResult struct {
 type videoTaskStore struct {
 	mu sync.Mutex
 	m  map[string]*videoTaskOwner
-	// flights 在途查询：同一个 task_id 并发来查时只让一个真打上游，其余等它的结果。
+	// flights 并发查询：同一个 task_id 并发来查时只让一个真打上游，其余等它的结果。
 	flights map[string]*videoFlight
 }
 
@@ -279,7 +279,7 @@ func (s *videoTaskStore) cachedState(id string) (upstream.VideoTaskState, time.T
 	return o.State, o.StateAt, true
 }
 
-// videoFlight 一次在途的上游查询（并发查询同一任务时共享它的结果）。
+// videoFlight 一次并发的上游查询（并发查询同一任务时共享它的结果）。
 type videoFlight struct {
 	done  chan struct{}
 	state upstream.VideoTaskState

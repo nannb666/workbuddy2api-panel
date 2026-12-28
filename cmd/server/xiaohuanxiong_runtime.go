@@ -8,10 +8,12 @@ import (
 
 	xhxauth "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/auth"
 	xhxpool "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/pool"
+	xhxreqlog "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/reqlog"
 	xhxscheduler "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/scheduler"
 	xhxserver "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/server"
 	xhxsession "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/session"
 	xhxupstream "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/upstream"
+	xhxusage "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/usage"
 )
 
 type xhxRuntime struct {
@@ -20,6 +22,8 @@ type xhxRuntime struct {
 	handler   *xhxserver.Handler
 	scheduler *xhxscheduler.Scheduler
 	session   *xhxsession.Router
+	usage     *xhxusage.Recorder
+	reqlog    *xhxreqlog.Recorder
 }
 
 func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
@@ -41,6 +45,11 @@ func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
 
 	up := xhxupstream.New()
 	applyXHXUpstream(up, cfg)
+
+	usagePath := stateSibling(x.StateFile, "xhx-usage.json")
+	rec := xhxusage.New(usagePath)
+	rec.Start()
+	rlog := xhxreqlog.New(xhxreqlog.Config{Dir: stateSibling(x.StateFile, "xhx-requests"), Enabled: cfg.Logging.RequestArchiveEnabled, RetentionDays: cfg.Logging.RequestRetentionDays, MaxBytes: int64(cfg.Logging.RequestArchiveMaxMB) << 20})
 
 	sess := xhxsession.New(xhxsession.Config{
 		Enabled:    cfg.SessionSticky.Enabled,
@@ -66,12 +75,11 @@ func newXHXRuntime(cfg *Config) (*xhxRuntime, error) {
 		IncludeUpstreamHidden: x.IncludeHidden,
 		Session:               sess,
 	})
-	return &xhxRuntime{pool: p, upstream: up, handler: h, scheduler: sch, session: sess}, nil
+	return &xhxRuntime{pool: p, upstream: up, handler: h, scheduler: sch, session: sess, usage: rec, reqlog: rlog}, nil
 }
 
 func xhxLimitsOf(cfg *Config) xhxpool.Limits {
 	l := xhxpool.DefaultLimits()
-	l.MaxInFlight = cfg.Xiaohuanxiong.Pool.MaxInFlight
 	if cfg.Pool.BreakerThreshold > 0 {
 		l.BreakerThreshold = cfg.Pool.BreakerThreshold
 	}

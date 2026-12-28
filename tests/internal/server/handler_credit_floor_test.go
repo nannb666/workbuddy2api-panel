@@ -103,7 +103,7 @@ func TestCreditFloorAllowsFreeRequest(t *testing.T) {
 	}
 }
 
-// TestCreditFloorPersistsAcquireRelease 保底拦截不影响在途租约语义：
+// TestCreditFloorPersistsAcquireRelease 保底拦截不影响并发租约语义：
 // 触底 + 收费 → Acquire 仍可占名额（floor 只在选号层拦），释放幂等。
 func TestCreditFloorPersistsAcquireRelease(t *testing.T) {
 	p := testPoolWith(&auth.Auth{UID: "poor", AccessToken: "at", ExpiresAt: 9999999999})

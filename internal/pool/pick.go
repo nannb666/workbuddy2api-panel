@@ -1,4 +1,4 @@
-// 选号：Pick 簇（healthy 成本分层 + 快过期虚拟实例权重 + 全冷却兜底 + 在途占满过滤）。
+// 选号：Pick 簇（healthy 成本分层 + 快过期虚拟实例权重 + 全冷却兜底 + 并发占满过滤）。
 package pool
 
 import (
@@ -91,7 +91,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 			continue // 积分保底：触底号不接实测收费模型（tier 0/1 不受限）
 		}
 		if p.concurrencyFull(e) {
-			continue // 在途占满：跳过（max=0 不限时不触发）
+			continue // 并发占满：跳过（max=0 不限时不触发）
 		}
 		cands = append(cands, e)
 	}
@@ -390,7 +390,7 @@ func (p *Pool) noCreditBlockedForRealmModel(e *entry, model, realm string, now t
 // pickEarliestExpiryLocked 全冷却兜底：在非禁用的软冷却/熔断账号中选截止最早的一个。
 // 分级：disabled 永不参与；CoolHard（余额耗尽，等签到的号）同样排除——调了必 402，浪费轮换并产生噪音日志；
 // CoolSoft 与熔断号允许参与（可能已恢复，失败成本仅一轮换）。
-// 被 tried 排除、在途占满的账号同样跳过（维持请求级轮换 + 租约语义）。无任何可用返回 nil。
+// 被 tried 排除、并发占满的账号同样跳过（维持请求级轮换 + 租约语义）。无任何可用返回 nil。
 //
 // 积分保底同样在此生效（model 非空时）：floor 把健康号全部拦掉后 cands 为空会走到
 // 这里，若兜底不看保底，触底号会被「捞回来」继续接收费模型——表现为同一条
@@ -485,7 +485,7 @@ func realmCandidates(cands []*entry, realm string) []*entry {
 	return out
 }
 
-// concurrencyFull 报告账号是否已占满在途名额（上限按 realm 分档，见 concurrencyLimit；
+// concurrencyFull 报告账号是否已占满并发名额（上限按 realm 分档，见 concurrencyLimit；
 // limit=0 不限 → 恒 false）。调用方需已持 p.mu（读锁或写锁均可，本方法只读上限）。
 func (p *Pool) concurrencyFull(e *entry) bool {
 	limit := p.concurrencyLimit(e)

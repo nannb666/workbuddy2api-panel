@@ -37,6 +37,6 @@ func TestCapacityForModelIgnoresInFlight(t *testing.T) {
 	t.Cleanup(func() { p.Release("u1") })
 
 	if model, all := p.CapacityForModel("gpt-4", ""); model != 1 || all != 1 {
-		t.Fatalf("capacity=%d/%d want 1/1（容量不按在途过滤）", model, all)
+		t.Fatalf("capacity=%d/%d want 1/1（容量不按并发过滤）", model, all)
 	}
 }

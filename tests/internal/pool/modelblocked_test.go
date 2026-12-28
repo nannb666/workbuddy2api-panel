@@ -46,7 +46,7 @@ func TestModelBlockedAllAccountsCooled(t *testing.T) {
 }
 
 // TestModelBlockedOneAccountStillServes 只要还有账号能服务该模型，就不算模型级阻塞
-// ——否则会把「在途占满/积分保底」导致的选号失败误报成模型问题。
+// ——否则会把「并发占满/积分保底」导致的选号失败误报成模型问题。
 func TestModelBlockedOneAccountStillServes(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})

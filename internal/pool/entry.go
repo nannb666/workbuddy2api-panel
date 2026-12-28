@@ -1,4 +1,4 @@
-// Package pool 账号池：单一状态机（健康/冷却/熔断/连败降权）+ 在途租约 + 最早到期优先/加权挑选 + state.json 持久化。
+// Package pool 账号池：单一状态机（健康/冷却/熔断/连败降权）+ 并发租约 + 最早到期优先/加权挑选 + state.json 持久化。
 package pool
 
 import (

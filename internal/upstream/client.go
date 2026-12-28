@@ -886,7 +886,7 @@ type Client struct {
 	GlobalEnabled bool
 
 	// refreshMu/refreshInFlight 同账号 refresh 单飞（按 UID 分桶）：同一时刻只允许
-	// 一个 refresh 在途，其余调用等待并复用首个结果。上游对 refreshToken 反重放，
+	// 一个 refresh 并发，其余调用等待并复用首个结果。上游对 refreshToken 反重放，
 	// 并发第二发会带着已被消费的 RT 撞 12153 并整链作废（issue #215：账号从此恒
 	// 401，只能人工重登）。单飞在这里是保号手段，不只是省流量。
 	refreshMu       sync.Mutex
@@ -1178,7 +1178,7 @@ const refreshTokenExpiresInMax = 10 * 365 * 24 * time.Hour
 // 调用方负责 SaveAtomic。
 //
 // 并发安全模型（单飞 + 两段式）：
-//   - **单飞**：同一账号（UID）同一时刻只允许一个 refresh 在途，其余调用等待并
+//   - **单飞**：同一账号（UID）同一时刻只允许一个 refresh 并发，其余调用等待并
 //     原样复用首个结果。上游对 refreshToken 有反重放：RT 被消费后再用会撞 12153
 //     （refresh token is invalid）并把整条 RT 链作废，账号从此恒 401、只能人工
 //     重新登录（issue #215：scheduler keepalive / handler 临近过期刷新 / signin
@@ -1354,7 +1354,7 @@ func (c *Client) ChatStream(a *auth.Auth, body []byte, clientIP string, meta Cha
 }
 
 // ChatStreamContext 同 ChatStream，但从 ctx 派生请求 context：调用方（handler）传入
-// r.Context() 后，客户端断连/请求取消会立即中断在途上游调用、释放连接与账号在途名额，
+// r.Context() 后，客户端断连/请求取消会立即中断并发上游调用、释放连接与账号并发名额，
 // 不再空转到 IdleTimeout。ctx 为 nil 时回落 Background。成功流的 cancel 仍由
 // monitorBody 的 Close 接管（reqCtx 取消与显式 Close 任一触发即断）。
 //

@@ -1,13 +1,13 @@
-// Package pool 账号池：内存索引 + 冷却/禁用/在途状态机 + state.json 持久化。
+// Package pool 账号池：内存索引 + 冷却/禁用/并发状态机 + state.json 持久化。
 //
-// 挑选策略（PickExcluding）：在 healthy 且未达在途上限的账号里**加权随机抽签**——
+// 挑选策略（PickExcluding）：在 healthy 且未达并发上限的账号里**加权随机抽签**——
 //   - 权重 = 1.0 基线 + 积分/最高分×10 + 闲置加成（后者封顶 idle_weight_max）；
 //   - 快过期优先：若存在"到期时间在 expiring_soon 窗口内"的账号，只在它们之间选；
 //   - 防撞号：minPickGap 内刚被选中的号不进抽签池，全被选过则退到 LRU（usedSeq 最小）。
 //
 // 抽签而不是取最大：取最大是确定性的，积分最高的号会独占全部流量（见 drawLocked 注释）。
 //
-// 两个入口，差别只在"是否占用在途名额"：PickExcluding 占（对话路径，调用方负责 Release），
+// 两个入口，差别只在"是否占用并发名额"：PickExcluding 占（对话路径，调用方负责 Release），
 // PeekExcluding 不占（只读探询）。
 //
 // 失败分两类，冷却策略不同（都不叠加：取更长者）：
@@ -64,15 +64,18 @@ type Status struct {
 	Expire       int64 `json:"expire,omitempty"` // 最早到期时间（Unix 秒），0 表示无到期信息
 	// ExpireCredits 上面那个时刻**会作废**的积分额（只算每日批次；奖励/充值不会过期）。
 	// 面板「该日到期」用它而不是用可用总额，否则会把不会过期的分也算成快没了。
-	ExpireCredits int64     `json:"expire_credits,omitempty"`
-	Cooling       bool      `json:"cooling"`
-	Until         time.Time `json:"until,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
-	Disabled      bool      `json:"disabled"`
-	ErrCount      int       `json:"err_count,omitempty"`     // 熔断连败计数
-	Degraded      int       `json:"degrade_count,omitempty"` // 降权连败计数
-	InFlight      int       `json:"in_flight,omitempty"`     // 当前在途请求数
-	DeviceBound   string    `json:"device_bound,omitempty"`  // 可信设备状态 bound/unbound
+	ExpireCredits       int64     `json:"expire_credits,omitempty"`
+	Cooling             bool      `json:"cooling"`
+	Until               time.Time `json:"until,omitempty"`
+	Reason              string    `json:"reason,omitempty"`
+	Disabled            bool      `json:"disabled"`
+	ErrCount            int       `json:"err_count,omitempty"`     // 熔断连败计数
+	Degraded            int       `json:"degrade_count,omitempty"` // 降权连败计数
+	Concurrency         int       `json:"concurrency"`             // 当前并发占用
+	ConcurrencyLimit    int       `json:"concurrency_limit"`
+	ConcurrencyOverride int       `json:"concurrency_override,omitempty"`
+	Priority            int       `json:"priority,omitempty"`
+	DeviceBound         string    `json:"device_bound,omitempty"` // 可信设备状态 bound/unbound
 
 	// 额度口径：上游两份计费体系字段不同名也不可换算（见 upstream.entUsagePack）。
 	//   CreditUnit="credit"（国内，默认）：看 Credits/CreditsTotal
@@ -116,8 +119,10 @@ type entry struct {
 	// sessionDeadFails 连续 session 失效计数（持久化：重启不该给故障号免费重试）。
 	// 上游偶发 401 不代表号真死，连续 sessionDeadThreshold 次才禁用，见 NoteSessionDead。
 	sessionDeadFails int
-	// 在途请求数（不持久化：重启即在途归零，没有需要恢复的在途请求）。
-	inFlight int
+	// 当前并发占用（不持久化：重启即归零）。
+	inFlight    int
+	priority    int
+	concurrency int
 	// lastUsed 上次被选中时间，用于闲置补偿（不持久化：重启后视为全部闲置）。
 	lastUsed time.Time
 	// usedSeq 上次被选中时的池内单调序号（不持久化）。LRU 兜底用它而非墙钟：
@@ -127,7 +132,7 @@ type entry struct {
 
 // Limits 池的运行期参数（面板热改，见 ApplyLimits）。
 type Limits struct {
-	MaxInFlight        int
+	DefaultConcurrency int
 	BreakerThreshold   int
 	BreakerCooldown    time.Duration
 	BreakerCooldownMax time.Duration
@@ -145,7 +150,7 @@ type Limits struct {
 // DefaultLimits 未配置时的兜底（零值 Limits 也能安全工作）。
 func DefaultLimits() Limits {
 	return Limits{
-		MaxInFlight:        3,
+		DefaultConcurrency: 3,
 		BreakerThreshold:   3,
 		BreakerCooldown:    10 * time.Minute,
 		BreakerCooldownMax: 2 * time.Hour,
@@ -194,9 +199,11 @@ type stateAccount struct {
 	SessDead int `json:"session_dead_fails,omitempty"`
 	// 额度口径与美元余额也要持久化：国际版额度是美元，重启后凭 0 积分什么都恢复不出来，
 	// 面板会退回「无额度」。omitempty 让国内号（unit=credit）写出来的文件与以前一致。
-	Unit     string  `json:"credit_unit,omitempty"`
-	UsedUSD  float64 `json:"used_usd,omitempty"`
-	LimitUSD float64 `json:"limit_usd,omitempty"`
+	Unit        string  `json:"credit_unit,omitempty"`
+	UsedUSD     float64 `json:"used_usd,omitempty"`
+	LimitUSD    float64 `json:"limit_usd,omitempty"`
+	Priority    int     `json:"priority,omitempty"`
+	Concurrency int     `json:"concurrency_override,omitempty"`
 }
 
 // stateFile 持久化格式。
@@ -254,8 +261,8 @@ func (p *Pool) ApplyLimits(l Limits) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	cur := p.lim
-	if l.MaxInFlight >= 0 {
-		cur.MaxInFlight = l.MaxInFlight
+	if l.DefaultConcurrency >= 0 {
+		cur.DefaultConcurrency = l.DefaultConcurrency
 	}
 	if l.BreakerThreshold > 0 {
 		cur.BreakerThreshold = l.BreakerThreshold
@@ -344,7 +351,7 @@ func (p *Pool) Pick() *auth.Auth {
 
 // PickExcluding 同上，但跳过 tried 中的 uid（请求级轮换）。
 //
-// **会占用在途名额**：这是对话路径的入口，选中即占（调用方必须 Release，否则名额泄漏
+// **会占用并发名额**：这是对话路径的入口，选中即占（调用方必须 Release，否则名额泄漏
 // 会把账号慢慢挤出池）。只读探询（取模型列表、状态展示）请用 PeekExcluding。
 func (p *Pool) PickExcluding(tried map[string]bool) *auth.Auth {
 	p.mu.Lock()
@@ -366,11 +373,11 @@ func (p *Pool) markPickedLocked(e *entry) {
 	e.usedSeq = p.pickSeq
 }
 
-// Peek / PeekExcluding 与 Pick 同策略，但**不占在途名额**：给只读探询用。
+// Peek / PeekExcluding 与 Pick 同策略，但**不占并发名额**：给只读探询用。
 // 探询要是也占名额，几次取模型列表就能把账号占到不可用。
 func (p *Pool) Peek() *auth.Auth { return p.PeekExcluding(nil) }
 
-// PickRealmExcluding 只在指定地区的账号里挑（占用在途名额，语义同 PickExcluding）。
+// PickRealmExcluding 只在指定地区的账号里挑（占用并发名额，语义同 PickExcluding）。
 // realm 空 = 不限，等同 PickExcluding。
 func (p *Pool) PickRealmExcluding(realm string, tried map[string]bool) *auth.Auth {
 	if realm == "" {
@@ -396,7 +403,7 @@ func (p *Pool) PeekExcluding(tried map[string]bool) *auth.Auth {
 	return nil
 }
 
-// pickLocked 选号策略本体（调用方持锁）：healthy + 未达在途上限 → 快过期优先 → 权重加权随机。
+// pickLocked 选号策略本体（调用方持锁）：healthy + 未达并发上限 → 快过期优先 → 权重加权随机。
 // pickLocked 选号。realm 非空时只在该地区的账号里挑：国际版模型国内号做不了、
 // 国内版模型国际号做不了，混着挑等于随机把请求打到一个必然 4001 的号上。
 func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
@@ -412,13 +419,29 @@ func (p *Pool) pickLocked(tried map[string]bool, realm string) *entry {
 		if !e.healthy(now) {
 			continue
 		}
-		if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
+		if lim := p.concurrencyLimit(e); lim > 0 && e.inFlight >= lim {
 			continue
 		}
 		cands = append(cands, e)
 	}
 	if len(cands) == 0 {
 		return nil
+	}
+	// 优先级：只保留最高优先级组（0 = 默认）。与 WorkBuddy 的「优先级最高排序键」同语义。
+	maxPriority := 0
+	for _, e := range cands {
+		if e.priority > maxPriority {
+			maxPriority = e.priority
+		}
+	}
+	if maxPriority > 0 {
+		kept := cands[:0]
+		for _, e := range cands {
+			if e.priority == maxPriority {
+				kept = append(kept, e)
+			}
+		}
+		cands = kept
 	}
 
 	// 快过期优先：窗口内到期的积分先花掉，避免过期作废。credits 为 0 的号没有可花的
@@ -560,7 +583,7 @@ func (p *Pool) weight(e *entry, maxCredits int64, now time.Time) float64 {
 	return w + bonus
 }
 
-// Acquire 显式占用在途名额（不经 PickExcluding 的场景，如手工指定账号）；
+// Acquire 显式占用并发名额（不经 PickExcluding 的场景，如手工指定账号）；
 // 超出上限返回 false。
 func (p *Pool) Acquire(uid string) bool {
 	p.mu.Lock()
@@ -569,14 +592,14 @@ func (p *Pool) Acquire(uid string) bool {
 	if !ok {
 		return false
 	}
-	if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
+	if lim := p.concurrencyLimit(e); lim > 0 && e.inFlight >= lim {
 		return false
 	}
 	e.inFlight++
 	return true
 }
 
-// AcquireIfHealthy 指定账号可用（healthy 且未达在途上限）时占用一个在途名额并返回凭证；
+// AcquireIfHealthy 指定账号可用（healthy 且未达并发上限）时占用一个并发名额并返回凭证；
 // 否则返回 false（调用方换号）。会话粘性用它把"粘住的号"钉住。
 func (p *Pool) AcquireIfHealthy(uid string) (*auth.Auth, bool) {
 	p.mu.Lock()
@@ -586,7 +609,7 @@ func (p *Pool) AcquireIfHealthy(uid string) (*auth.Auth, bool) {
 	if !ok || !e.healthy(now) {
 		return nil, false
 	}
-	if p.lim.MaxInFlight > 0 && e.inFlight >= p.lim.MaxInFlight {
+	if lim := p.concurrencyLimit(e); lim > 0 && e.inFlight >= lim {
 		return nil, false
 	}
 	e.inFlight++
@@ -594,13 +617,86 @@ func (p *Pool) AcquireIfHealthy(uid string) (*auth.Auth, bool) {
 	return e.a, true
 }
 
-// Release 释放一次在途名额（幂等：不会减到负数）。
+// Release 释放一次并发名额（幂等：不会减到负数）。
 func (p *Pool) Release(uid string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok && e.inFlight > 0 {
 		e.inFlight--
 	}
+}
+
+const defaultXHXConcurrency = 3
+
+// concurrencyLimit 单账号并发上限：覆盖值 >0 用它，否则默认 3（与 WorkBuddy 国内默认一致）。
+func (p *Pool) concurrencyLimit(e *entry) int {
+	if e.concurrency > 0 {
+		return e.concurrency
+	}
+	if p.lim.DefaultConcurrency > 0 {
+		return p.lim.DefaultConcurrency
+	}
+	return defaultXHXConcurrency
+}
+
+// SetAccountConcurrency 设置单账号并发覆盖值；0 = 回到默认（3）。
+func (p *Pool) SetAccountConcurrency(uid string, n int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n > 64 {
+		n = 64
+	}
+	e.concurrency = n
+	p.saveLocked()
+	return true
+}
+
+// SetAccountPriority 设置单账号优先级（数字越大越优先）。
+func (p *Pool) SetAccountPriority(uid string, n int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false
+	}
+	if n < 0 {
+		n = 0
+	}
+	if n > 9999 {
+		n = 9999
+	}
+	e.priority = n
+	p.saveLocked()
+	return true
+}
+
+// AccountConcurrency 返回当前并发/上限；ok=false 表示账号不存在。
+func (p *Pool) AccountConcurrency(uid string) (current int64, limit int, ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return 0, 0, false
+	}
+	return int64(e.inFlight), p.concurrencyLimit(e), true
+}
+
+// AccountPriority 返回账号优先级。
+func (p *Pool) AccountPriority(uid string) (int, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return 0, false
+	}
+	return e.priority, true
 }
 
 // SetCredits 更新账号积分（不动总额：分母只由余额查询路径 SetCreditsExpire 写）。
@@ -999,24 +1095,27 @@ func (p *Pool) List() []Status {
 func (p *Pool) statusOf(uid string, e *entry) Status {
 	now := time.Now()
 	return Status{
-		UID:           uid,
-		Nickname:      e.a.Nickname,
-		Realm:         e.a.Realm(),
-		Credits:       e.credits,
-		CreditsTotal:  e.creditsTotal,
-		Expire:        e.expire,
-		ExpireCredits: e.expireCredits,
-		CreditUnit:    e.unit,
-		UsedUSD:       e.usedUSD,
-		LimitUSD:      e.limitUSD,
-		Cooling:       !e.until.IsZero() && now.Before(e.until),
-		Until:         e.until,
-		Reason:        e.reason,
-		Disabled:      e.disabled,
-		ErrCount:      e.errCount,
-		Degraded:      e.degradeCount,
-		InFlight:      e.inFlight,
-		DeviceBound:   e.a.DeviceBound,
+		UID:                 uid,
+		Nickname:            e.a.Nickname,
+		Realm:               e.a.Realm(),
+		Credits:             e.credits,
+		CreditsTotal:        e.creditsTotal,
+		Expire:              e.expire,
+		ExpireCredits:       e.expireCredits,
+		CreditUnit:          e.unit,
+		UsedUSD:             e.usedUSD,
+		LimitUSD:            e.limitUSD,
+		Cooling:             !e.until.IsZero() && now.Before(e.until),
+		Until:               e.until,
+		Reason:              e.reason,
+		Disabled:            e.disabled,
+		ErrCount:            e.errCount,
+		Degraded:            e.degradeCount,
+		Concurrency:         e.inFlight,
+		ConcurrencyLimit:    p.concurrencyLimit(e),
+		ConcurrencyOverride: e.concurrency,
+		Priority:            e.priority,
+		DeviceBound:         e.a.DeviceBound,
 
 		CheckinCooling: !e.coolUntil.IsZero() && now.Before(e.coolUntil),
 		CheckinUntil:   e.coolUntil,
@@ -1064,6 +1163,8 @@ func (p *Pool) load() {
 			unit:             s.Unit,
 			usedUSD:          s.UsedUSD,
 			limitUSD:         s.LimitUSD,
+			priority:         s.Priority,
+			concurrency:      s.Concurrency,
 		}
 	}
 }
@@ -1091,6 +1192,8 @@ func (p *Pool) saveLocked() {
 			Unit:          e.unit,
 			UsedUSD:       e.usedUSD,
 			LimitUSD:      e.limitUSD,
+			Priority:      e.priority,
+			Concurrency:   e.concurrency,
 		}
 	}
 	raw, err := json.MarshalIndent(sf, "", "  ")

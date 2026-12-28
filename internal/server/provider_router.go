@@ -39,14 +39,23 @@ func (p *ProviderRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.XHX != nil && r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" {
-		body, err := io.ReadAll(io.LimitReader(r.Body, p.Main.loadLive().MaxPayloadBytes+1))
+		live := p.Main.loadLive()
+		body, err := io.ReadAll(io.LimitReader(r.Body, live.MaxPayloadBytes+1))
 		if err == nil {
 			var peek struct {
 				Model string `json:"model"`
 			}
 			_ = json.Unmarshal(body, &peek)
-			if strings.HasPrefix(peek.Model, p.XHXPrefix) {
-				body = replaceTopLevelModel(body, strings.TrimPrefix(peek.Model, p.XHXPrefix))
+			model, toXHX := peek.Model, false
+			if strings.HasPrefix(model, p.XHXPrefix) {
+				model = strings.TrimPrefix(model, p.XHXPrefix)
+				toXHX = true
+			} else if live.BareModelIDs && p.XHX.HasModel(model) {
+				// 裸 ID 模式：只存在于小浣熊目录 → xhx；两边同名 → preferred_realm=xhx 才优先。
+				toXHX = live.PreferredRealm == "xhx" || !p.wbHasModel(model)
+			}
+			if toXHX {
+				body = replaceTopLevelModel(body, model)
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				r.ContentLength = int64(len(body))
 				p.XHX.ServeHTTP(w, r)
@@ -63,15 +72,67 @@ func (p *ProviderRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *ProviderRouter) modelsMerged(w http.ResponseWriter, r *http.Request) {
-	out := p.Main.modelList()
-	for _, m := range p.XHX.Models() {
+	live := p.Main.loadLive()
+	wer := p.Main.modelList()
+	xer := p.XHX.Models()
+	if !live.BareModelIDs {
+		for _, m := range xer {
+			id, _ := m["id"].(string)
+			m["id"] = p.XHXPrefix + strings.TrimPrefix(id, "cn:")
+			m["owned_by"] = "xiaohuanxiong"
+			wer = append(wer, m)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": wer})
+		return
+	}
+	// 裸 ID 模式：先选首选来源，再用另一个来源补独有模型，同名去重。
+	if live.PreferredRealm == "xhx" {
+		out := make([]map[string]any, 0, len(wer)+len(xer))
+		seen := map[string]bool{}
+		for _, m := range xer {
+			id, _ := m["id"].(string)
+			id = strings.TrimPrefix(id, "cn:")
+			m["id"] = id
+			m["owned_by"] = "xiaohuanxiong"
+			out = append(out, m)
+			seen[id] = true
+		}
+		for _, m := range wer {
+			id, _ := m["id"].(string)
+			if !seen[id] {
+				out = append(out, m)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": out})
+		return
+	}
+	seen := map[string]bool{}
+	for _, m := range wer {
+		if id, ok := m["id"].(string); ok {
+			seen[id] = true
+		}
+	}
+	for _, m := range xer {
 		id, _ := m["id"].(string)
 		id = strings.TrimPrefix(id, "cn:")
-		m["id"] = p.XHXPrefix + id
+		m["id"] = id
 		m["owned_by"] = "xiaohuanxiong"
-		out = append(out, m)
+		if !seen[id] {
+			wer = append(wer, m)
+			seen[id] = true
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": out})
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": wer})
+}
+
+// wbHasModel 报告裸模型名是否在 WorkBuddy 对外模型表里。
+func (p *ProviderRouter) wbHasModel(model string) bool {
+	for _, m := range p.Main.modelList() {
+		if id, _ := m["id"].(string); id == model || strings.TrimPrefix(id, "cn:") == model || strings.TrimPrefix(id, "global:") == model {
+			return true
+		}
+	}
+	return false
 }
 
 // replaceTopLevelModel 只改顶层 model 字段，其余 RawMessage 原样保留。

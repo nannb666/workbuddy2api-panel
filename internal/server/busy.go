@@ -98,7 +98,7 @@ func (h *Handler) servableModelSet() map[string]struct{} {
 // capacity 处理 GET /v1/capacity?model=...
 //
 // 只读本地池状态：model_available_accounts 与选号口径一致（账号健康 + 该模型无
-// 模型级冷却 + 未触积分保底），available_accounts 是全池健康账号数。不看在途、
+// 模型级冷却 + 未触积分保底），available_accounts 是全池健康账号数。不看并发、
 // 不打上游，并禁止共享缓存（容量随账号冷却实时变化，缓存会误导客户端）。
 func (h *Handler) capacity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

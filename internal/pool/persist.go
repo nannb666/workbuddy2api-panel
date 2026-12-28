@@ -81,7 +81,7 @@ func (p *Pool) RestoreFromSnapshot() {
 	log.Printf("pool: 恢复来源=本地 state.json（较新于 Redis 快照 %s）", snap.SavedAt.Format(time.RFC3339))
 }
 
-// Acquire 为账号占一个在途名额；false 表示该账号已达上限（或不存在）。
+// Acquire 为账号占一个并发名额；false 表示该账号已达上限（或不存在）。
 // 必须在成功 Pick 后调用；调用方负责 defer Release。
 func (p *Pool) startFlusher() {
 	stopCh := make(chan struct{})

@@ -110,7 +110,7 @@ func main() {
 
 	p := pool.New(cfg.StateFile)
 	// 停机序：先 pool.Close()（最后一次 Flush → SaveState 已提交到 store），
-	// 再 store.Close() 排空在途异步写（最后一笔 Redis 镜像必须写完才关连接）。
+	// 再 store.Close() 排空并发异步写（最后一笔 Redis 镜像必须写完才关连接）。
 	defer func() {
 		p.Close()
 		_ = store.Close()
@@ -119,7 +119,7 @@ func main() {
 	p.RestoreFromSnapshot() // 择新恢复：Redis 快照比本地新才采用，否则本地优先
 	p.SyncToDir(auths)      // 与 auths 目录对齐：新账号加入、已删除文件账号剔除（状态保留）
 
-	// 熔断器 + 在途上限（含 global 分档）+ 连败降权 + 闲置补偿调优（从 config 注入，
+	// 熔断器 + 并发上限（含 global 分档）+ 连败降权 + 闲置补偿调优（从 config 注入，
 	// 非正值回退默认）。
 	p.SetBreaker(cfg.Pool.BreakerThreshold, cfg.BreakerCooldownDur, cfg.BreakerCooldownMaxD)
 	p.SetDegrade(cfg.Pool.DegradeThreshold, cfg.DegradeCooldownDur, cfg.DegradeCooldownMaxD)
@@ -462,8 +462,10 @@ func main() {
 	var rootHandler http.Handler = h
 	if xhxrt != nil {
 		rootHandler = &server.ProviderRouter{Main: h, XHX: xhxrt.handler, XHXPrefix: cfg.Xiaohuanxiong.ModelPrefix}
-		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir)
+		pn.SetXHXRuntime(xhxrt.pool, xhxrt.upstream, xhxrt.scheduler, xhxrt.handler, cfg.Xiaohuanxiong.AuthDir, xhxrt.usage)
 		defer xhxrt.session.Stop()
+		defer xhxrt.usage.Stop()
+		defer xhxrt.reqlog.Close()
 		go xhxrt.scheduler.Run(ctx)
 		go xhxrt.scheduler.CatchUp()
 	}

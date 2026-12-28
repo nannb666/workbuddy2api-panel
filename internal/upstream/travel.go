@@ -37,7 +37,7 @@ type Buddy struct {
 type TravelState struct {
 	State             string `json:"state"`               // idle / traveling / arrived
 	DailyLimitReached bool   `json:"daily_limit_reached"` // 今日已派出过（自然日 00:00 CST 重置）
-	RecordID          int64  `json:"record_id"`           // 在途/到站记录 id，claim 必带
+	RecordID          int64  `json:"record_id"`           // 并发/到站记录 id，claim 必带
 	RewardCredit      int64  `json:"reward_credit"`       // 到站可领奖励积分
 }
 

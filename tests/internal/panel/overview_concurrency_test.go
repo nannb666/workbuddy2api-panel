@@ -9,7 +9,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/usage"
 )
 
-// overview 透出可用号并发占用：当前在途 / 生效上限之和；
+// overview 透出可用号并发占用：当前并发 / 生效上限之和；
 // 冷却/暂停/禁用号不计入。
 func TestOverviewConcurrencyStats(t *testing.T) {
 	e := upgNewEnv(t, upgSeed{uid: "u1", credits: 10}, upgSeed{uid: "u2", credits: 10})

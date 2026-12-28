@@ -35,7 +35,7 @@ func (p *Pool) AvailableUIDsForRealm(realm string) []string {
 
 // ServableForModelRealm 返回 realm 内此刻**真正能服务该模型**的账号数。
 //
-// 与 pick 的候选口径一致（healthyForModel 的 6004/11102 模型级冷却豁免、在途租约、
+// 与 pick 的候选口径一致（healthyForModel 的 6004/11102 模型级冷却豁免、并发租约、
 // 积分保底都计入），但**不含 pick 的全冷却兜底**——跨域回退（issue #135）要的正是
 // 「这个域此刻有没有健康号」，兜底把冷却号捞回来的乐观语义会掩盖这一点。
 //

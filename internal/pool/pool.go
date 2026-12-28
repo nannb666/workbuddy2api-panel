@@ -1,4 +1,4 @@
-// Pool 账号池核心：结构定义、构造（New/Set* 注入）、在途租约（Acquire/Release）
+// Pool 账号池核心：结构定义、构造（New/Set* 注入）、并发租约（Acquire/Release）
 // 与账号增删（Add/SyncToDir/upsertLocked）。选号/冷却/状态/持久化见同包其他文件。
 package pool
 
@@ -401,7 +401,7 @@ func (p *Pool) Acquire(uid string) bool {
 	}
 }
 
-// Release 释放一个在途名额。幂等减到 0 为止（防重复释放扣成负数）。
+// Release 释放一个并发名额。幂等减到 0 为止（防重复释放扣成负数）。
 func (p *Pool) Release(uid string) {
 	p.mu.RLock()
 	e, ok := p.byUID[uid]
@@ -459,7 +459,7 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 
 // Remove 从池中移除账号并立即落盘（管理面板用）。返回被移除账号的凭证
 // （含 FilePath，供调用方删除 auth 文件）；uid 不存在返回 nil。
-// 在途请求的 Release 对已删条目是 no-op，无需等待。
+// 并发请求的 Release 对已删条目是 no-op，无需等待。
 func (p *Pool) Remove(uid string) *auth.Auth {
 	p.mu.Lock()
 	defer p.mu.Unlock()

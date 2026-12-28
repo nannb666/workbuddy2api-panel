@@ -399,7 +399,7 @@ func (p *Pool) AuthByUID(uid string) *auth.Auth {
 	return nil
 }
 
-// AvailableUIDs 返回当前 healthy 且未占满在途名额的账号 UID 列表（按 UID 排序，稳定输出）。
+// AvailableUIDs 返回当前 healthy 且未占满并发名额的账号 UID 列表（按 UID 排序，稳定输出）。
 // 供会话粘性路由（internal/session）做快路径命中校验 + 双段分配；无可用返回空切片。
 func (p *Pool) AvailableUIDs() []string {
 	p.mu.RLock()
@@ -480,7 +480,7 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	return e.a
 }
 
-// PickByUID 若 uid 当前 healthy 且未占满在途名额，返回其凭证（记录 lastUsed 防撞号）；
+// PickByUID 若 uid 当前 healthy 且未占满并发名额，返回其凭证（记录 lastUsed 防撞号）；
 // 否则返回 nil。供会话粘性路由命中校验与直取使用。
 func (p *Pool) PickByUID(uid string) *auth.Auth {
 	p.mu.Lock()
@@ -505,7 +505,7 @@ func (p *Pool) PickByUID(uid string) *auth.Auth {
 // CountsDetailed 返回 total/healthy/cooling/disabled/concurrencyFull 五类计数。
 // cooling 含常规冷却（until）与熔断期（breakerUntil）。
 // 注意：healthy 口径不含 inFlight 维度（是状态机权威判定，只看 disabled/until/breakerUntil）；
-// concurrencyFull 是 healthy 的子集——healthy 里已达在途上限的账号数，供 /status 透出满载度。
+// concurrencyFull 是 healthy 的子集——healthy 里已达并发上限的账号数，供 /status 透出满载度。
 // 与 ServableNow 的区别见该函数注释。
 // 保持既有语义：paused 并入 disabled（= /status 的「不可用」口径）。监控/脚本只
 // 关心"还能不能用"，这个口径对它们是稳定契约，不因面板展示需要而改变。
@@ -645,9 +645,9 @@ func (p *Pool) RealmHealth(realm string) RealmHealth {
 	return h
 }
 
-// ServableNow 报告池当前是否可服务：存在至少一个 healthy 且未占满在途名额的账号。
+// ServableNow 报告池当前是否可服务：存在至少一个 healthy 且未占满并发名额的账号。
 // 与 CountsDetailed 的 healthy 口径不同：healthy 只看 disabled/until/breakerUntil（状态机权威判定），
-// 不看 inFlight；ServableNow 额外叠加在途维度，与 chat 的真实可达性（Pick 会跳过 concurrencyFull 账号）对齐。
+// 不看 inFlight；ServableNow 额外叠加并发维度，与 chat 的真实可达性（Pick 会跳过 concurrencyFull 账号）对齐。
 // 专供 /healthz 用，避免"全账号 healthy 但都占满"时探活误报 200 而 chat 返回 503 的口径裂缝。
 func (p *Pool) ServableNow() bool {
 	return p.ServableForRealm("")
@@ -681,7 +681,7 @@ func (p *Pool) HasHealthyForModelRealm(model, realm string) bool {
 	return false
 }
 
-// ServableForRealm 报告某 realm 是否可服务：存在至少一个该 realm 的 healthy 且未占满在途名额的账号。
+// ServableForRealm 报告某 realm 是否可服务：存在至少一个该 realm 的 healthy 且未占满并发名额的账号。
 // 与 ServableNow 同口径（healthy 或模型豁免、排除 concurrencyFull），仅叠加 Realm()==realm 谓词。
 // realm=="" 退化为 ServableNow（现状语义）。供 /healthz 按 realm 暴露 CN/global 各自可达性。
 func (p *Pool) ServableForRealm(realm string) bool {
@@ -709,10 +709,10 @@ func (p *Pool) ServableForRealm(realm string) bool {
 //
 // modelAvailable 与选号口径一致：账号级 healthy + 该模型无模型级冷却 + 未触积分
 // 保底；realm=="" 时不限域，否则只统计 Realm()==realm 的账号。
-// poolAvailable 只按账号级 healthy 统计（不看模型、不看在途）。
+// poolAvailable 只按账号级 healthy 统计（不看模型、不看并发）。
 //
-// 刻意不在途过滤：容量查询回答的是「池里有多少号具备服务资格」，请求准入门槛
-// 由聊天路径的 Acquire/在途上限独立决定。若这里按在途扣减，客户端会看到容量
+// 刻意不并发过滤：容量查询回答的是「池里有多少号具备服务资格」，请求准入门槛
+// 由聊天路径的 Acquire/并发上限独立决定。若这里按并发扣减，客户端会看到容量
 // 随并发抖动，反而无法用于容量规划。
 func (p *Pool) CapacityForModel(model, realm string) (modelAvailable, poolAvailable int) {
 	p.mu.RLock()

@@ -33,6 +33,8 @@ const hourlyKeep = 90 * 24 * time.Hour
 // flushInterval 防抖落盘间隔。
 const flushInterval = 30 * time.Second
 
+const perfWindowSeconds = 300
+
 // maxBuckets 桶数硬上限。超过时立即触发一次折叠，避免异常流量把内存/文件撑爆。
 const maxBuckets = 400_000
 
@@ -74,12 +76,18 @@ type file struct {
 }
 
 // Recorder 并发安全的用量记录器。
+type perfBucket struct {
+	sec, req, tokens int64
+}
+
 type Recorder struct {
 	mu      sync.Mutex
 	path    string
 	buckets map[string]*bucket // key: scope|uid|model
 	dirty   bool
 	started time.Time
+
+	perf [perfWindowSeconds]perfBucket
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -206,7 +214,43 @@ func (r *Recorder) Add(now time.Time, uid, model string, d Delta, ok bool) {
 		b.CH += d.CacheHitTokens
 		b.CHN++
 	}
+	sec := now.Unix()
+	pb := &r.perf[sec%perfWindowSeconds]
+	if pb.sec != sec {
+		*pb = perfBucket{sec: sec}
+	}
+	pb.req++
+	if d.HasPromptTokens {
+		pb.tokens += d.PromptTokens
+	}
+	if d.HasCompletion {
+		pb.tokens += d.CompletionTokens
+	}
+	if !d.HasPromptTokens && !d.HasCompletion && d.HasTotal {
+		pb.tokens += d.TotalTokens
+	}
 	r.dirty = true
+}
+
+// Performance5m 最近 5 分钟平均每分钟请求数/Token 数（sub2api 口径）。
+func (r *Recorder) Performance5m() (rpm, tpm int64) {
+	if r == nil {
+		return 0, 0
+	}
+	now := time.Now().Unix()
+	cutoff := now - perfWindowSeconds
+	var req, tokens int64
+	r.mu.Lock()
+	for i := range r.perf {
+		b := &r.perf[i]
+		if b.sec < cutoff || b.sec > now {
+			continue
+		}
+		req += b.req
+		tokens += b.tokens
+	}
+	r.mu.Unlock()
+	return req / 5, tokens / 5
 }
 
 // Rollup 把超出 hourlyKeep 的小时桶折叠为日桶（按本地日历日）。

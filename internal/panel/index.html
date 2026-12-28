@@ -738,7 +738,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         <div class="stat warn" data-filter="cooling" style="cursor:pointer" title="点击筛选：冷却/熔断/降权中"><div class="v" id="sCooling">-</div><div class="k">冷却中</div></div>
         <div class="stat bad" data-filter="disabled" style="cursor:pointer" title="点击筛选：已禁用/已暂停选号"><div class="v" id="sDisabled">-</div><div class="k">已禁用</div></div>
         <div class="stat warn" data-filter="paused" style="cursor:pointer" title="点击筛选：仅已暂停选号"><div class="v" id="sPaused">-</div><div class="k">已暂停选号</div></div>
-        <div class="stat" title="可用账号当前在途 / 并发上限合计（不含冷却、禁用、暂停）"><div class="v" id="sConcurrency">-</div><div class="k">并发占用</div></div>
+        <div class="stat" title="可用账号当前并发 / 并发上限合计（不含冷却、禁用、暂停）"><div class="v" id="sConcurrency">-</div><div class="k">并发占用</div></div>
         <div class="stat" title="最近 5 分钟平均每分钟请求数（含失败尝试；sub2api 仪表盘口径）"><div class="v" id="sRpm">-</div><div class="k">RPM</div></div>
         <div class="stat" title="最近 5 分钟平均每分钟 Token 数（prompt + completion，不含缓存命中；sub2api 仪表盘口径）"><div class="v" id="sTpm">-</div><div class="k">TPM</div></div>
         <div class="stat"><div class="v" id="sCredits">-</div><div class="k">积分剩余 / 总额</div></div>
@@ -858,6 +858,16 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       </div>
 
       <div id="xhxPoolPane" hidden>
+        <div class="stats">
+          <div class="stat" data-xfilter="total" style="cursor:pointer" title="点击筛选：全部小浣熊账号"><div class="v" id="xsTotal">-</div><div class="k">账号总数</div></div>
+          <div class="stat good" data-xfilter="healthy" style="cursor:pointer" title="点击筛选：仅可用"><div class="v" id="xsHealthy">-</div><div class="k">可用</div></div>
+          <div class="stat warn" data-xfilter="cooling" style="cursor:pointer" title="点击筛选：冷却中"><div class="v" id="xsCooling">-</div><div class="k">冷却中</div></div>
+          <div class="stat bad" data-xfilter="disabled" style="cursor:pointer" title="点击筛选：已禁用"><div class="v" id="xsDisabled">-</div><div class="k">已禁用</div></div>
+          <div class="stat" title="可用账号当前并发 / 并发上限合计（不含冷却、禁用）"><div class="v" id="xsConcurrency">-</div><div class="k">并发占用</div></div>
+          <div class="stat" title="最近 5 分钟平均每分钟请求数"><div class="v" id="xsRpm">-</div><div class="k">RPM</div></div>
+          <div class="stat" title="最近 5 分钟平均每分钟 Token 数"><div class="v" id="xsTpm">-</div><div class="k">TPM</div></div>
+          <div class="stat"><div class="v" id="xsCredits">-</div><div class="k">积分剩余 / 总额</div></div>
+        </div>
         <div class="box">
           <header><h3>小浣熊账号池 <span class="hint">独立 auths/xhx + xhx-state.json</span></h3>
             <span class="grow"></span><span class="note" id="xhxNote">—</span>
@@ -865,12 +875,22 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <button class="xs" id="btnXhxRefresh">刷新</button>
           </header>
           <div class="pad">
-            <div class="grid3" id="xhxStats"></div>
-            <div class="hint">小浣熊与 WorkBuddy 是两套独立账号池；这里显示小浣熊池的积分/冷却/在途。导入成功后点单号「余额」「签到」刷新。</div>
+            <div class="hint">小浣熊与 WorkBuddy 是两套独立账号池；统计与并发同 WorkBuddy 口径（只算可用账号）。导入成功后点单号「余额」「签到」刷新。</div>
           </div>
           <div class="tbl-wrap">
-            <table class="acc">
-              <thead><tr><th>账号</th><th>积分</th><th>状态</th><th>原因</th><th class="num">在途</th><th class="c-acts"></th></tr></thead>
+            <table class="acc" id="xhxTable">
+              <thead><tr>
+                <th data-xsort="name">账号 <span class="sort-ind"></span></th><th>状态</th>
+                <th data-xsort="credits">积分 <span class="sort-ind"></span></th>
+                <th data-xsort="ratio">剩余% <span class="sort-ind"></span></th>
+                <th data-xsort="success">成功 / 失败 <span class="sort-ind"></span></th>
+                <th data-xsort="priority">优先级 <span class="sort-ind"></span></th>
+                <th data-xsort="concurrency">并发 <span class="sort-ind"></span></th>
+                <th data-xsort="requests">请求次数 <span class="sort-ind"></span></th>
+                <th data-xsort="tokens">Token <span class="sort-ind"></span></th>
+                <th data-xsort="last_success">最近成功 <span class="sort-ind"></span></th>
+                <th class="c-acts"></th>
+              </tr></thead>
               <tbody id="xhxBody"></tbody>
             </table>
           </div>
@@ -1044,6 +1064,7 @@ socks5://user:pass@host:port"></textarea></label>
             <option value="">全部域</option>
             <option value="cn">国内版 CN</option>
             <option value="global">国际版 Global</option>
+            <option value="xhx">小浣熊</option>
           </select>
           <select id="mdCap" aria-label="按能力筛选">
             <option value="">全部能力</option>
@@ -1106,6 +1127,7 @@ socks5://user:pass@host:port"></textarea></label>
           <h3>账号对比</h3>
           <span class="grow"></span>
           <span class="note" id="pkNote">—</span>
+          <select id="pkProvider" class="xs" aria-label="积分构成本源"><option value="workbuddy">WorkBuddy</option><option value="xhx">小浣熊</option></select>
           <select id="pkSort" class="xs" title="逐包明细的排序规则">
             <option value="end_asc" selected>按到期时间</option>
             <option value="size_desc">按面额大小</option>
@@ -1124,6 +1146,7 @@ socks5://user:pass@host:port"></textarea></label>
           <h3>用量总览</h3>
           <span class="grow"></span>
           <span class="note" id="usNote">—</span>
+          <select id="usProvider" class="xs" aria-label="用量来源"><option value="workbuddy">WorkBuddy</option><option value="xhx">小浣熊</option></select>
           <span class="trange" id="usRange"></span>
           <button class="xs" id="btnUsage">刷新</button>
         </header>
@@ -1366,12 +1389,13 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code>（现状）；打开后只返回裸模型名，两域同名只出一条。显式写 <code>cn:</code> / <code>global:</code> 的请求始终不受影响。立即生效。</div>
             <div class="hr"></div>
             <div class="grid3">
-              <label class="fld"><span class="lb">裸名首选域</span>
+              <label class="fld"><span class="lb">裸名首选来源</span>
                 <select name="preferred_realm">
                   <option value="cn">国内版优先（默认）</option>
                   <option value="global">国际版优先</option>
+                  <option value="xhx">小浣熊优先</option>
                 </select>
-                <span class="hint">只决定「不带前缀」的请求先试哪个域</span></label>
+                <span class="hint">只决定「不带前缀」的请求先试哪个来源；小浣熊优先需配合模型列表裸 ID</span></label>
             </div>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
@@ -1454,7 +1478,6 @@ socks5://user:pass@host:port"></textarea></label>
             </div>
             <div class="grid3">
               <label class="fld"><span class="lb">小浣熊 Origin</span><input name="xhx_origin" placeholder="https://xiaohuanxiong.com"></label>
-              <label class="fld"><span class="lb">小浣熊单号最大在途</span><input name="xhx_max_in_flight" type="number" min="1" placeholder="3"></label>
               <div class="switch"><span class="lb">小浣熊 chat 带 Device-ID</span><input type="checkbox" name="xhx_chat_send_device_id"></div>
             </div>
             <div class="hint">小浣熊的 auth/state 默认独立在 ./auths/xhx 与 ./data/xhx-state.json；修改端口级的 auth_dir/state_file 需手改 config.json。公共超时、prompt、日志、定时任务与 WorkBuddy 共用上面的设置。</div>
@@ -1495,6 +1518,7 @@ socks5://user:pass@host:port"></textarea></label>
         </header>
         <div class="fbar" id="reqFilter">
           <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 账号 / 请求 ID" aria-label="搜索请求记录">
+          <select id="reqProvider" aria-label="请求来源"><option value="">WorkBuddy</option><option value="xhx">小浣熊</option></select>
           <select id="reqOutcome" aria-label="按结果筛选">
             <option value="">全部结果</option>
             <option value="success">成功</option>

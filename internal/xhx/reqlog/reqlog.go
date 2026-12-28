@@ -118,7 +118,7 @@ type ArchiveStats struct {
 type Snapshot struct {
 	StartedAt       time.Time    `json:"started_at"`
 	Completed       int64        `json:"completed"`
-	InFlight        int64        `json:"in_flight"`
+	InFlight        int64        `json:"concurrency"`
 	Succeeded       int64        `json:"succeeded"`
 	Failed          int64        `json:"failed"`
 	SuccessRate     float64      `json:"success_rate"`

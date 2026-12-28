@@ -1,6 +1,6 @@
 // search.go 联网搜索的轮转内核。
 //
-// 定位：把上游 /agenttool/v1/search 的调用接进网关的账号池语义（选号 / 在途租约 /
+// 定位：把上游 /agenttool/v1/search 的调用接进网关的账号池语义（选号 / 并发租约 /
 // token 刷新 / 错误策略 / 轮转退避），与 chat 路径共享同一套账号健康语义——搜索
 // 失败同样会按 Kind 冷却或熔断对应账号。
 //
@@ -52,7 +52,7 @@ func searchMetaFromRequest(r *http.Request) upstream.ChatMeta {
 
 // runSearch 带账号轮转执行一次搜索，成功返回结果，失败返回出口状态。
 //
-// 轮转语义与 chat 完全一致：PickExcluding → 在途租约 → token 预刷新 →
+// 轮转语义与 chat 完全一致：PickExcluding → 并发租约 → token 预刷新 →
 // 上游调用 → 按 ErrKind 走 applyErrorPolicy → 抖动退避换号。
 func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, meta upstream.ChatMeta) (*upstream.SearchOutcome, *searchFailure) {
 	tried := map[string]bool{}
@@ -66,8 +66,8 @@ func (h *Handler) runSearch(ctx context.Context, query string, maxResults int, m
 			break
 		}
 		tried[acct.UID] = true
-		// 在途租约：与 chat 共用同一名额池。搜索也是真实上游调用，不占名额会让
-		// 搜索流量绕过 MaxInFlight 限流。
+		// 并发租约：与 chat 共用同一名额池。搜索也是真实上游调用，不占名额会让
+		// 搜索流量绕过并发上限。
 		if !h.cfg.Pool.Acquire(acct.UID) {
 			if !rotateBackoff(i, ctx) {
 				break

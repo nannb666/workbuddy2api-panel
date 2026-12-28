@@ -41,7 +41,7 @@ type Config struct {
 	// 是否填调用来源（IP/UA）——比 token 计数敏感，运营可自行决定是否落盘。
 	RequestLog        *reqlog.Recorder
 	RequestClientInfo bool
-	// 冷却/熔断/在途等池参数不在这里：它们在 pool.Limits（pool.ApplyLimits 热改），
+	// 冷却/熔断/并发等池参数不在这里：它们在 pool.Limits（pool.ApplyLimits 热改），
 	// 由 pool 自己持有，避免"参数在 handler、执行在 pool"的两处漂移。
 }
 
@@ -274,6 +274,16 @@ func (h *Handler) modelList() []map[string]any {
 
 // Models 是面板模型页的载荷：每条带 realm 前缀与页面需要的展示字段（能力胶囊、
 // 思考档位、倍率、上下文）。与 /v1/models 分开，避免把面板字段混进 OpenAI 契约。
+// HasModel 报告 model 是否在小浣熊模型目录里（大小写不敏感）。
+func (h *Handler) HasModel(model string) bool {
+	if h == nil || h.cfg.Upstream == nil {
+		return false
+	}
+	h.ensureModels()
+	_, ok := h.cfg.Upstream.ResolveModel(model, "")
+	return ok
+}
+
 func (h *Handler) Models() []map[string]any {
 	h.ensureModels()
 	catalog := h.cfg.Upstream.Catalog()
@@ -453,7 +463,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			tr.Account = accountLabel(acct.UID, acct.Nickname)
 		}
 		// defer 而不是顺序调用：attempt 内任何 panic（上游客户端、续写器）都会跳过顺序
-		// 调用，把这一号的在途名额永久漏掉；闭包让每个号各 defer 一次。
+		// 调用，把这一号的并发名额永久漏掉；闭包让每个号各 defer 一次。
 		var done bool
 		var err error
 		// 排队（10605 / isQueued）不是失败，也不该换号：它是模型侧的窗口。按上游建议的
@@ -552,10 +562,10 @@ func queueDelay(err error) time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
-// acquireAccount 挑一个账号并占用在途名额：会话粘性命中优先，否则按权重挑。
+// acquireAccount 挑一个账号并占用并发名额：会话粘性命中优先，否则按权重挑。
 //
-// 返回的 release 必须在这次尝试结束（无论成败）后调用一次——在途名额泄漏会把账号
-// 慢慢挤出池（达到 max_in_flight 后不再可选）。
+// 返回的 release 必须在这次尝试结束（无论成败）后调用一次——并发名额泄漏会把账号
+// 慢慢挤出池（达到并发上限后不再可选）。
 func (h *Handler) acquireAccount(tried map[string]bool, sessKey, realm string) (*auth.Auth, func()) {
 	if sessKey != "" && h.cfg.Session != nil {
 		if uid, ok := h.cfg.Session.Resolve(sessKey); ok && !tried[uid] {
@@ -563,10 +573,10 @@ func (h *Handler) acquireAccount(tried map[string]bool, sessKey, realm string) (
 				if realm == "" || a.Realm() == realm {
 					return a, func() { h.cfg.Pool.Release(uid) }
 				}
-				// 粘住的号地区不符（换模型/换地区了）→ 还回在途名额再解绑，别白占着。
+				// 粘住的号地区不符（换模型/换地区了）→ 还回并发名额再解绑，别白占着。
 				h.cfg.Pool.Release(uid)
 			}
-			// 粘住的号不可用（冷却/禁用/在途满/地区不符）→ 解绑，本轮重新分配。
+			// 粘住的号不可用（冷却/禁用/并发满/地区不符）→ 解绑，本轮重新分配。
 			h.cfg.Session.Unbind(sessKey)
 		}
 	}

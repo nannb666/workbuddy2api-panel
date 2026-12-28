@@ -8,7 +8,7 @@ import (
 )
 
 // 并发统计只算「可用号」：未禁用、未暂停、未冷却/熔断/降权；
-// 分子当前在途，分母生效并发上限之和（含已满号）。
+// 分子当前并发，分母生效并发上限之和（含已满号）。
 func TestAvailableConcurrencyOnlyHealthy(t *testing.T) {
 	p := New("")
 	defer p.Close()

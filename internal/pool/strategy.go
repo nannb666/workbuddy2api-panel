@@ -105,8 +105,8 @@ func (p *Pool) restoreSchedulingLocked(cursors map[string]scheduleCursor) {
 	}
 }
 
-// pickOrderedLocked 接收已完成健康、保底、在途与成本层过滤的全量候选。
-// 临时 tried/在途占满/成本探索可借用其他账号，但不推进顺序耗尽的主账号。
+// pickOrderedLocked 接收已完成健康、保底、并发与成本层过滤的全量候选。
+// 临时 tried/并发占满/成本探索可借用其他账号，但不推进顺序耗尽的主账号。
 // 调用方持 p.mu；指针按 (realm, model) 隔离，并通过既有快照机制持久化。
 func (p *Pool) pickOrderedLocked(cands []*entry, tried map[string]bool, model, realm, strategy string, explored, includeOther bool, now time.Time) *entry {
 	order := p.accountOrder.Domestic

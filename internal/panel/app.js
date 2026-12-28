@@ -359,7 +359,7 @@ $('keyInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnKe
    是因为 go() 的初始调用就会触发首页卡片的渲染，必须先于它就位。 */
 let lastPackages = null;
 let lastPackagesAt = 0;
-let expFetching = false;                       // 到期卡片在途标记（防重复打上游）
+let expFetching = false;                       // 到期卡片并发标记（防重复打上游）
 const EXP_FRESH_MS = 2 * 60 * 1000;            // 缓存新鲜窗口：2 分钟内复用
 
 const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
@@ -431,7 +431,7 @@ accSort = normalizeAccSort(accSort);
 // 排序面板里的字段顺序 = 表格列顺序（移动端没有表头可点，全靠这个面板）。
 const ACC_SORT_FIELDS = [
   ['name', '账号名'], ['credits', '积分'], ['ratio', '剩余%'],
-  ['success', '成功数'], ['priority', '优先级'], ['concurrency', '并发（当前在途）'],
+  ['success', '成功数'], ['priority', '优先级'], ['concurrency', '并发（当前并发）'],
   ['requests', '请求次数'], ['tokens', '总 Token'], ['last_success', '最近成功'],
 ];
 
@@ -805,10 +805,10 @@ async function loadOverview(quiet) {
     // 并发占用：仅统计可用号（与「可用」卡同口径，排除冷却/禁用/暂停）。
     setText('sConcurrency', (d.concurrency_used || 0) + ' / ' + (d.concurrency_limit || 0));
     // RPM/TPM：最近 5 分钟平均每分钟（sub2api 主仪表盘口径）。
-    setText('sRpm', d.rpm || 0);
-    setText('sTpm', d.tpm || 0);
-    const remSum = (d.accounts || []).reduce((a, s) => a + (s.credits || 0), 0);
-    const totSum = (d.accounts || []).reduce((a, s) => a + (s.credits_total || 0), 0);
+    setText('sRpm', formatCompactTokens(d.rpm || 0));
+    setText('sTpm', formatCompactTokens(d.tpm || 0));
+    const remSum = d.credits_available != null ? d.credits_available : 0;
+    const totSum = d.credits_available_total || 0;
     setText('sCredits', totSum > 0 ? remSum + ' / ' + totSum : remSum);
     setText('sSticky', d.sticky_sessions);
     setText('navSub', 'v' + d.version);
@@ -1761,7 +1761,7 @@ function mdAvailabilityOf(m, locks, recent) {
     }
     if (lock.state === 'starved') {
       return { key: 'starved', label: '账号暂不可用', cls: 'mute',
-        tip: '没有账号能服务该模型，但并非该模型自身被锁；请检查账号冷却/在途占用' };
+        tip: '没有账号能服务该模型，但并非该模型自身被锁；请检查账号冷却/并发占用' };
     }
     if (lower.startsWith('11158') || lower.includes('not allowed for user type')) {
       return { key: 'denied', label: '无权限', cls: 'bad',
@@ -1921,10 +1921,12 @@ async function loadLogs() {
   // 「最近 N 条」里根本不会有那些记录，必须让服务端按时间取。
   const rq = trangeQuery('reqRange', false);
   rq.set('limit', limit);
+  const xhxLog = ($('reqProvider') || {}).value === 'xhx';
+  if (xhxLog) rq.set('provider', 'xhx');
   try {
     const [d, metrics, requestRows, credit] = await Promise.all([
       api('logs'),
-      api('request_metrics').catch(() => ({})),
+      api('request_metrics' + (xhxLog ? '?provider=xhx' : '')).catch(() => ({})),
       api('request_logs?' + rq.toString()).catch(() => ({ entries: [] })),
       api('credit_history?limit=' + creditLimitValue()).catch(() => null),
     ]);
@@ -1961,7 +1963,7 @@ function renderRequestMetrics(m, entries) {
     ' · 成功 ' + (m.success_rate == null ? '—' : Number(m.success_rate).toFixed(1) + '%') +
     ' · HTTP ' + (m.http_success_rate == null ? '—' : Number(m.http_success_rate).toFixed(1) + '%') +
     ' · 平均 ' + fmtMs(m.avg_duration_ms) +
-    ' · 进行中 ' + String(m.in_flight || 0);
+    ' · 进行中 ' + String(m.concurrency || 0);
   $('reqNote').textContent = a.enabled
     ? 'JSONL 归档 ' + fmtBytes(a.bytes) + (a.dropped_writes ? ' · 丢弃 ' + a.dropped_writes + ' 条' : '') +
       (a.last_error ? ' · 错误：' + a.last_error : '')
@@ -2228,7 +2230,6 @@ const CFG_MAP = {
   xhx_points_base: ['xiaohuanxiong', 'upstream', 'points_base'],
   xhx_origin: ['xiaohuanxiong', 'upstream', 'origin'],
   xhx_client_version: ['xiaohuanxiong', 'upstream', 'client_version'],
-  xhx_max_in_flight: ['xiaohuanxiong', 'pool', 'max_in_flight'],
   xhx_chat_send_device_id: ['xiaohuanxiong', 'device', 'chat_send_device_id'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
@@ -2612,7 +2613,7 @@ $('btnAdd').onclick = openAdd;
    若这些 let 写在 start() 之后，顶层求值会在 TDZ 上炸——
    TestAppJSTopLevelSmoke 正是为这类问题设的闸门。 */
 let compCache = null;
-let compInFlight = null;   // 在途请求的 promise（非布尔标志：布尔标志配 force 刷新会静默空转）
+let compInFlight = null;   // 并发请求的 promise（非布尔标志：布尔标志配 force 刷新会静默空转）
 
 // compPending 挑出「可领未领」的账号。
 // 纯函数：判据独立于渲染，node 侧单测单独钉住。
@@ -2700,7 +2701,7 @@ function renderCachedCompensation() {
 }
 
 async function loadCompensation() {
-  // 已有在途请求就等它跑完，而不是静默返回——领取后紧接着的刷新必须能看到新状态，
+  // 已有并发请求就等它跑完，而不是静默返回——领取后紧接着的刷新必须能看到新状态，
   // 否则用户点了「领取」但列表纹丝不动。
   if (compInFlight) { await compInFlight; return; }
   compInFlight = (async () => {
@@ -3345,7 +3346,7 @@ let queueTimer = null, lastQueueSeq = 0;
 const GROWTH_TITLES = {}; // code → 展示名（扫描时从任务列表带出）
 $('btnScanAll').onclick = async () => {
   const b = $('btnScanAll');
-  // 停掉队列轮询：显式扫描 = 切到待办视图。否则在途队列的下一 tick 会把扫描
+  // 停掉队列轮询：显式扫描 = 切到待办视图。否则并发队列的下一 tick 会把扫描
   // 结果冲掉重渲染回队列视图（服务端执行不受影响，只是不再实时回写本视图）。
   if (queueTimer) { clearInterval(queueTimer); queueTimer = null; }
   b.disabled = true; b.textContent = '扫描中…';
@@ -4021,6 +4022,7 @@ async function loadUsage() {
   const q = trangeQuery('usRange', true);
   try {
     await warmUsageModelRates();
+    if (($('usProvider') || {}).value === 'xhx') q.set('provider', 'xhx');
     const d = await api('usage?' + q.toString());
     renderUsage(d);
   } catch (e) {
@@ -4043,6 +4045,7 @@ async function loadUsage() {
 }
 
 if ($('btnUsage')) $('btnUsage').onclick = loadUsage;
+if ($('usProvider')) $('usProvider').onchange = loadUsage;
 // 时间范围控件绑定：任何改动（预设切换 / 自定义起止）都重新拉一次用量。
 if ($('usRange')) trangeBind('usRange', loadUsage);
 
@@ -4478,7 +4481,7 @@ async function loadPackages(force) {
   $('pkExpiry').innerHTML = '<div class="pk-expiry-empty">查询中…</div>';
   try {
     const [d, c] = await Promise.all([
-      api('packages'),
+      api('packages' + (($('pkProvider') || {}).value === 'xhx' ? '?provider=xhx' : '')),
       api('config').catch(() => null),
     ]);
     lastPackages = d;                            // 缓存供首页到期卡片与排序切换复用
@@ -4731,6 +4734,7 @@ if ($('btnExp')) $('btnExp').onclick = () => loadExpiry(true);
 
 // 「刷新」始终实时查（显式 force，不依赖事件对象真值）
 if ($('btnPk')) $('btnPk').onclick = () => loadPackages(true);
+if ($('pkProvider')) $('pkProvider').onchange = () => { lastPackages = null; loadPackages(true); };
 
 /* 账号展示名：直接使用服务端 nickname；改名在账号池内联完成并写回 auth JSON。
    保留该兼容函数，避免用量/任务等视图的调用点继续依赖已删除的本机备注逻辑。 */
@@ -4756,8 +4760,10 @@ if ($('btnExpFold')) {
 }
 applyExpFold();
 
-/* ══ 小浣熊账号池（第二 provider）：同页双标签 ══════════════════════════ */
+/* ══ 小浣熊账号池（第二 provider）：同页双标签，卡片/列/排序复用 WorkBuddy 样式 ══ */
 let xhxOverviewData = null;
+let xhxAccFilter = 'healthy';
+let xhxAccSort = { key: 'credits', dir: -1 };
 
 function switchAccountProvider(p) {
   if (p !== 'xhx') p = 'workbuddy';
@@ -4770,30 +4776,97 @@ function switchAccountProvider(p) {
 document.querySelectorAll('#providerTabs .tab').forEach(b => {
   b.addEventListener('click', () => switchAccountProvider(b.dataset.provider));
 });
+document.querySelectorAll('#xhxPoolPane [data-xfilter]').forEach(el => {
+  el.addEventListener('click', () => { xhxAccFilter = el.dataset.xfilter; loadXhxOverview(true); });
+});
+
+function xhxFilteredSorted(list) {
+  const filtered = list.filter(s => {
+    switch (xhxAccFilter) {
+      case 'total': return true;
+      case 'cooling': return !!s.cooling && !s.disabled;
+      case 'disabled': return !!s.disabled;
+      case 'healthy': default: return !s.disabled && !s.cooling;
+    }
+  });
+  const keyf = {
+    name: s => (s.nickname || s.uid || '').toLowerCase(),
+    credits: s => Number(s.credits || 0),
+    ratio: s => accCreditRatio(s),
+    success: s => Number(s.success_count || 0),
+    priority: s => Number(s.priority || 0),
+    concurrency: s => Number(s.concurrency || 0),
+    requests: s => Number((s.token_usage || {}).request_count || 0),
+    tokens: s => Number((s.token_usage || {}).total_tokens || 0),
+    last_success: s => new Date(s.last_success || 0).getTime(),
+  }[xhxAccSort.key] || (s => Number(s.credits || 0));
+  return filtered.slice().sort((a, b) => {
+    const va = keyf(a), vb = keyf(b);
+    if (va < vb) return xhxAccSort.dir > 0 ? -1 : 1;
+    if (va > vb) return xhxAccSort.dir > 0 ? 1 : -1;
+    return String(a.uid).localeCompare(String(b.uid));
+  });
+}
+function updateXhxSortIndicators() {
+  document.querySelectorAll('#xhxTable th[data-xsort]').forEach(th => {
+    const ind = th.querySelector('.sort-ind'); if (ind) ind.textContent = th.dataset.xsort === xhxAccSort.key ? (xhxAccSort.dir > 0 ? ' ▲' : ' ▼') : '';
+  });
+}
+document.querySelectorAll('#xhxTable th[data-xsort]').forEach(th => th.addEventListener('click', () => {
+  const k = th.dataset.xsort;
+  if (xhxAccSort.key !== k) xhxAccSort = { key: k, dir: -1 };
+  else xhxAccSort.dir = xhxAccSort.dir > 0 ? -1 : 1;
+  updateXhxSortIndicators();
+  if (xhxOverviewData) renderXhxAccounts(xhxOverviewData.accounts || []);
+}));
+
+function formatCompactTokens(n) {
+  n = Number(n || 0);
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(2) + 'K';
+  return n.toLocaleString();
+}
 
 async function loadXhxOverview(quiet) {
   try {
     const d = await api('xhx/overview');
     xhxOverviewData = d;
-    setText('xhxNote', '账号 ' + (d.total || 0) + ' · 可用 ' + (d.healthy || 0) + ' · 在途 ' + (d.in_flight || 0));
-    if ($('xhxStats')) {
-      $('xhxStats').innerHTML = ['账号总数 ' + (d.total || 0), '可用 ' + (d.healthy || 0), '冷却中 ' + (d.cooling || 0), '已禁用 ' + (d.disabled || 0), '在途 ' + (d.in_flight || 0)]
-        .map(x => '<span class="tag">' + esc(x) + '</span>').join(' ');
-    }
+    setText('xsTotal', d.total || 0); setText('xsHealthy', d.healthy || 0);
+    setText('xsCooling', d.cooling || 0); setText('xsDisabled', d.disabled || 0);
+    setText('xsConcurrency', (d.concurrency_used || 0) + ' / ' + (d.concurrency_limit || 0));
+    setText('xsRpm', formatCompactTokens(d.rpm || 0)); setText('xsTpm', formatCompactTokens(d.tpm || 0));
+    setText('xsCredits', (d.credits_available_total > 0 ? (d.credits_available || 0) + ' / ' + d.credits_available_total : (d.credits_available || 0)));
+    setText('xhxNote', '账号 ' + (d.total || 0) + ' · 可用 ' + (d.healthy || 0));
     renderXhxAccounts(d.accounts || []);
+    updateXhxSortIndicators();
   } catch (e) { if (!quiet) toast('小浣熊概览读取失败：' + e.message, 'err'); }
 }
 
-function renderXhxAccounts(list) {
+function renderXhxAccounts(allList) {
   const tb = $('xhxBody'); if (!tb) return;
+  const list = xhxFilteredSorted(allList || []);
   tb.innerHTML = list.map(s => {
     const tag = s.disabled ? '<span class="tag bad">已禁用</span>'
       : (s.cooling ? '<span class="tag warn">冷却中</span>' : '<span class="tag ok">可用</span>');
-    const nick = s.nickname ? esc(s.nickname) + ' <span class="hint">' + esc(s.uid) + '</span>' : esc(s.uid);
-    return '<tr><td>' + nick + '</td>' +
-      '<td class="num">' + (s.credits == null ? '—' : esc(s.credits)) + '</td>' +
-      '<td>' + tag + '</td><td>' + esc(s.reason || '') + '</td>' +
-      '<td class="num">' + (s.in_flight || 0) + '</td>' +
+    const nick = (s.nickname ? esc(s.nickname) : '<span style="color:var(--ink-3)">未命名</span>');
+    const tu = s.token_usage || {};
+    const req = tu.request_count || 0;
+    const totalTok = formatTokenCount(tu.total_tokens || 0);
+    const totalTokUnit = totalTok === '—' ? '' : '<em>tok</em>';
+    const ratio = Math.round(accCreditRatio(s) * 100);
+    const ratioText = s.credits_total > 0 ? ratio + '%' : '—';
+    return '<tr class="' + (s.disabled ? 'off' : '') + '" title="uid: ' + esc(s.uid) + '">' +
+      '<td class="who"><div class="nm">' + nick + '</div><div class="id">' + esc(s.uid) + '</div></td>' +
+      '<td>' + tag + (s.reason ? '<div class="hint" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">' + esc(s.reason) + '</div>' : '') + '</td>' +
+      '<td class="cred"><div class="n">' + (s.credits == null ? '—' : esc(s.credits)) + (s.credits_total > 0 ? '<span class="of">/' + esc(s.credits_total) + '</span>' : '') + '</div><div class="bar"><i style="width:' + Math.min(100, Math.max(0, ratio)) + '%"></i></div></td>' +
+      '<td class="num ratio-cell">' + ratioText + '</td>' +
+      '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
+      '<td class="num pri" data-xedit="priority" data-uid="' + esc(s.uid) + '" title="点击修改优先级">' + (s.priority || 0) + '</td>' +
+      '<td class="num conc" data-xedit="concurrency" data-uid="' + esc(s.uid) + '" data-limit="' + (s.concurrency_limit || 0) + '" data-override="' + (s.concurrency_override || 0) + '" title="点击修改并发（当前/上限；0 = 按默认）">' + (s.concurrency || 0) + ' / ' + (s.concurrency_limit || 0) + '</td>' +
+      '<td class="num">' + req + '</td>' +
+      '<td class="num usage-cell">' + totalTok + totalTokUnit + '</td>' +
+      '<td class="num">' + ago(s.last_success) + '</td>' +
       '<td class="acts">' +
         '<button class="xs ghost" data-xact="checkin" data-uid="' + esc(s.uid) + '">签到</button>' +
         '<button class="xs ghost" data-xact="balance" data-uid="' + esc(s.uid) + '">余额</button>' +
@@ -4817,7 +4890,20 @@ async function xhxAccountAction(act, uid) {
   } catch (e) { toast(e.message, 'err'); }
   finally { xhxActionLock = false; loadXhxOverview(true); }
 }
-if ($('xhxBody')) $('xhxBody').addEventListener('click', ev => {
+if ($('xhxBody')) $('xhxBody').addEventListener('click', async ev => {
+  const edit = ev.target.closest('[data-xedit]');
+  if (edit) {
+    const field = edit.dataset.xedit, uid = edit.dataset.uid;
+    const cur = field === 'priority' ? Number(edit.textContent || 0) : Number(edit.dataset.override || 0);
+    const n = prompt(field === 'priority' ? '小浣熊账号优先级（0–9999）' : '小浣熊单号并发覆盖值（0=默认3，1–64）', String(cur));
+    if (n === null) return;
+    const val = Number(n); if (!Number.isFinite(val)) return toast('请输入数字', 'err');
+    try {
+      await api('xhx/accounts/' + encodeURIComponent(uid) + '/' + field, { method: 'PUT', body: JSON.stringify(field === 'priority' ? { priority: val } : { concurrency: val }) });
+      toast('已保存', 'ok'); loadXhxOverview(true);
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
   const b = ev.target.closest('button[data-xact]'); if (!b) return;
   xhxAccountAction(b.dataset.xact, b.dataset.uid);
 });

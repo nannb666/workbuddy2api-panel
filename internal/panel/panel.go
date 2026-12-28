@@ -37,9 +37,11 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/usage"
 	xhxpool "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/pool"
+	xhxreqlog "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/reqlog"
 	xhxscheduler "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/scheduler"
 	xhxserver "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/server"
 	xhxupstream "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/upstream"
+	xhxusage "github.com/linguo2625469/workbuddy2api-panel/internal/xhx/usage"
 )
 
 // Config 面板依赖（main 装配注入）。
@@ -48,17 +50,19 @@ type Config struct {
 	Upstream  *upstream.Client
 	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
 	// 小浣熊第二 provider 依赖（nil = 未启用，对应接口返回 501）。
-	XHXPool      *xhxpool.Pool
-	XHXUpstream  *xhxupstream.Client
-	XHXScheduler *xhxscheduler.Scheduler
-	XHXHandler   *xhxserver.Handler
-	XHXAuthDir   string
-	AuthDir      string          // OAuth 登录完成后凭证落盘目录
-	DeviceIDs    *deviceid.Store // 每账号设备身份（data/device-ids/<uid>.json）
-	PresenceDir  string          // data/session-presence（账号删除时一并清 marker）
-	APIKey       string          // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode    string          // "upstash" / "noop"，仅观测透出
-	Version      string          // 面板版本号（展示用）
+	XHXPool       *xhxpool.Pool
+	XHXUpstream   *xhxupstream.Client
+	XHXScheduler  *xhxscheduler.Scheduler
+	XHXHandler    *xhxserver.Handler
+	XHXUsage      *xhxusage.Recorder
+	XHXRequestLog *xhxreqlog.Recorder
+	XHXAuthDir    string
+	AuthDir       string          // OAuth 登录完成后凭证落盘目录
+	DeviceIDs     *deviceid.Store // 每账号设备身份（data/device-ids/<uid>.json）
+	PresenceDir   string          // data/session-presence（账号删除时一并清 marker）
+	APIKey        string          // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode     string          // "upstash" / "noop"，仅观测透出
+	Version       string          // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -409,6 +413,18 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	// 「不可用」口径），而概况卡片要分开展示（issue #125）。
 	total, healthy, cooling, disabled, paused, inFlightFull := p.cfg.Pool.CountsDetailedWithPaused()
 	concurrencyUsed, concurrencyLimit := p.cfg.Pool.AvailableConcurrency()
+	// 积分剩余/总额只统计可用账号（冷却/暂停/禁用不算），与「可用」卡同口径。
+	accounts := p.cfg.Pool.List()
+	var creditsAvailable, creditsAvailableTotal int64
+	for _, a := range accounts {
+		if a.Disabled || a.Paused || a.Cooling {
+			continue
+		}
+		creditsAvailable += a.Credits
+		if a.CreditsTotal > 0 {
+			creditsAvailableTotal += a.CreditsTotal
+		}
+	}
 	// 仪表盘性能指标（sub2api 口径）：最近 5 分钟平均每分钟请求数/Token 数。
 	var rpm, tpm int64
 	if p.cfg.Usage != nil {
@@ -419,24 +435,26 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		sticky = p.cfg.StickyCount()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         p.cfg.Version,
-		"uptime_sec":      int(time.Since(p.started).Seconds()),
-		"auth_required":   p.apiKey() != "",
-		"redis_mode":      p.cfg.RedisMode,
-		"sticky_sessions": sticky,
-		"total":           total,
-		"healthy":         healthy,
-		"cooling":         cooling,
-		"disabled":        disabled,
-		"paused":          paused,
-		"in_flight_full":  inFlightFull,
-		// 可用账号的并发占用：当前在途 / 生效并发上限之和（不含冷却/禁用/暂停）。
-		"concurrency_used":  concurrencyUsed,
-		"concurrency_limit": concurrencyLimit,
+		"version":          p.cfg.Version,
+		"uptime_sec":       int(time.Since(p.started).Seconds()),
+		"auth_required":    p.apiKey() != "",
+		"redis_mode":       p.cfg.RedisMode,
+		"sticky_sessions":  sticky,
+		"total":            total,
+		"healthy":          healthy,
+		"cooling":          cooling,
+		"disabled":         disabled,
+		"paused":           paused,
+		"concurrency_full": inFlightFull,
+		// 可用账号的并发占用：当前并发 / 生效并发上限之和（不含冷却/禁用/暂停）。
+		"concurrency_used":        concurrencyUsed,
+		"concurrency_limit":       concurrencyLimit,
+		"credits_available":       creditsAvailable,
+		"credits_available_total": creditsAvailableTotal,
 		// 最近 5 分钟平均每分钟请求数 / Token 数（sub2api 主仪表盘口径）。
 		"rpm":        rpm,
 		"tpm":        tpm,
-		"accounts":   p.cfg.Pool.List(),
+		"accounts":   accounts,
 		"proxy_pool": p.proxySnapshot(),
 		// account_sort 账号池表头排序（全局）：前端每轮轮询据此对齐其他浏览器
 		// 刚改过的排序，配合本机 4 秒保护窗口，做到「跟随后端」又不抖动。
@@ -474,6 +492,14 @@ func (p *Panel) logsHandler(w http.ResponseWriter, r *http.Request) {
 
 // requestMetrics 返回进程内请求指标、最近 100 条与归档状态。
 func (p *Panel) requestMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("provider") == "xhx" {
+		if p.cfg.XHXRequestLog == nil {
+			writeErr(w, http.StatusNotImplemented, "小浣熊请求日志未启用")
+			return
+		}
+		writeJSON(w, http.StatusOK, p.cfg.XHXRequestLog.Snapshot())
+		return
+	}
 	if p.cfg.RequestLog == nil {
 		writeErr(w, http.StatusNotImplemented, "request logger not available")
 		return
@@ -486,6 +512,32 @@ func (p *Panel) requestMetrics(w http.ResponseWriter, r *http.Request) {
 // 与 from/to 时间区间（闭区间，unix 秒或 RFC3339）——面板「运行日志」的筛选框、
 // 来源查询与「今天 / 自定义区间」都走这里。
 func (p *Panel) requestLogs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("provider") == "xhx" {
+		if p.cfg.XHXRequestLog == nil {
+			writeErr(w, http.StatusNotImplemented, "小浣熊请求日志未启用")
+			return
+		}
+		limit := 200
+		if v := r.URL.Query().Get("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				limit = n
+			}
+		}
+		if limit > 1000 {
+			limit = 1000
+		}
+		q := r.URL.Query()
+		rows, err := p.cfg.XHXRequestLog.ReadArchive(limit, xhxreqlog.Filter{Outcome: q.Get("outcome"), Account: q.Get("account"), Model: q.Get("model"), ClientIP: q.Get("client_ip"), UserAgent: q.Get("user_agent"), From: parseTimeParam(q.Get("from")), To: parseTimeParam(q.Get("to"))})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if rows == nil {
+			rows = []xhxreqlog.Event{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": rows, "limit": limit})
+		return
+	}
 	if p.cfg.RequestLog == nil {
 		writeErr(w, http.StatusNotImplemented, "request logger not available")
 		return
@@ -622,6 +674,23 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+	}
+
+	// 小浣熊模型：并入「模型与档位」页，id 带 xhx: 前缀（与 /v1/models 一致）。
+	if p.cfg.XHXHandler != nil {
+		for _, m := range p.cfg.XHXHandler.Models() {
+			id, _ := m["id"].(string)
+			entry := map[string]any{
+				"id": "xhx:" + id, "name": m["name"], "vendor": "xiaohuanxiong",
+				"context_length": m["context_length"], "max_output_tokens": m["max_output_tokens"],
+				"credits": m["credits"], "supports_images": m["supports_image"],
+				"supports_reasoning": m["thinking"] == "enabled", "supported_efforts": []string{},
+			}
+			if s, _ := m["reasoning_effort_config"].(string); s != "" {
+				entry["supported_efforts"] = strings.Split(s, "/")
+			}
+			out = append(out, entry)
 		}
 	}
 
@@ -1137,11 +1206,44 @@ func (p *Panel) syncNicknames() {
 //     时序**全部**按该窗口统计；显式 hours=0 表示全部历史（含 90 天前折叠出的日桶）；
 //   - 都不给：等同于 hours=72（保持旧调用方行为）。
 func (p *Panel) usage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("provider") == "xhx" {
+		if p.cfg.XHXUsage == nil {
+			writeErr(w, http.StatusNotImplemented, "小浣熊 usage 未启用")
+			return
+		}
+		hours := 72
+		if v := q.Get("hours"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				hours = n
+			}
+		}
+		if from, to := parseTimeParam(q.Get("from")), parseTimeParam(q.Get("to")); !from.IsZero() {
+			if to.IsZero() {
+				to = time.Now()
+			}
+			if h := int(to.Sub(from).Hours()); h > 0 {
+				hours = h
+			} else {
+				hours = 1
+			}
+		}
+		if hours > 1440 {
+			hours = 1440
+		}
+		nicks := map[string]string{}
+		if p.cfg.XHXPool != nil {
+			for _, st := range p.cfg.XHXPool.List() {
+				nicks[st.UID] = st.Nickname
+			}
+		}
+		writeJSON(w, http.StatusOK, p.cfg.XHXUsage.Snapshot(hours, nicks))
+		return
+	}
 	if p.cfg.Usage == nil {
 		writeErr(w, http.StatusNotImplemented, "usage recorder not available")
 		return
 	}
-	q := r.URL.Query()
 	win := usage.Window{}
 	win.From = parseTimeParam(q.Get("from"))
 	win.To = parseTimeParam(q.Get("to"))
@@ -1207,6 +1309,10 @@ func (p *Panel) usageSave(w http.ResponseWriter, r *http.Request) {
 // 逐个账号向上游查（并发有上限，避免瞬时打满上游限流），失败只在对应账号上
 // 标 error，不影响其它账号——一个号 token 失效不该让整页空白。
 func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("provider") == "xhx" {
+		p.xhxPackages(w, r)
+		return
+	}
 	accts := p.cfg.Pool.List()
 	type row struct {
 		UID      string                   `json:"uid"`

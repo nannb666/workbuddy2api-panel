@@ -408,7 +408,7 @@ type ModelBlockStatus struct {
 //
 // 跨 realm 判定：调用方失败前已依次尝试过各域，所以只要有**任意**账号还能服务该
 // 模型，就不能算全池阻塞 —— 此时返回 Blocked=false，让上层继续用原有的
-// no_healthy_account 文案（选号失败另有原因：在途占满/积分保底/账号级冷却）。
+// no_healthy_account 文案（选号失败另有原因：并发占满/积分保底/账号级冷却）。
 //
 // 口径必须与选号一致：用 modelCooled 而非直接查 map，这样 AuditOnly 条目
 // （只审计不拦截）不会被误报成阻塞。

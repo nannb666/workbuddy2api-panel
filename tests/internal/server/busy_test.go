@@ -222,7 +222,7 @@ func TestCapacityRejectsUnconfiguredKey(t *testing.T) {
 }
 
 // TestCapacityCountsHealthyModelAccountsWithoutInFlightFiltering 容量按账号健康 +
-// 模型冷却 + 积分保底判定，不按在途过滤。
+// 模型冷却 + 积分保底判定，不按并发过滤。
 func TestCapacityCountsHealthyModelAccountsWithoutInFlightFiltering(t *testing.T) {
 	p := testPoolWith(
 		&auth.Auth{UID: "available"},

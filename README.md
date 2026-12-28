@@ -34,7 +34,7 @@
 > | **单档模型自动补默认档** | 实测 `glm-5.1` 不带 `reasoning_effort` 会被上游 400 `11133`，带 `medium` 即 200。现对「合法档位恰好一个」的模型自动补档；多档模型不干预，显式关闭思考时不注入。 |
 > | **模型可用性 / 视觉 / 工具全量实测** | 两域 56 个模型逐一真请求验证（含红图颜色 + 两位数图片双重视觉验证、`get_weather` 工具调用）。结论沉淀在「思考档位」章节与 `capability_cn.csv` / `capability_gl.csv`。 |
 > | **限速与燃烧监控移除** | 删除按账号/类别的令牌桶限速与 `credit_burn` 监控（包、配置、状态字段、测试、文档一并移除）。请求不再被网关主动限速；账号健康仍由软冷却、熔断、连败降权控制。 |
-> | **在途改为每账号并发** | 删除 `pool.max_in_flight` / `max_in_flight_global`；国内默认并发 3、国际默认 2，`0` = 按域默认；账号表「并发」列可点击单独设置（1–64），写入 `state.json` 并实时生效；并发满自动换号。 |
+> | **并发改为每账号并发** | 已移除旧的全池并发上限设置；国内默认并发 3、国际默认 2，`0` = 按域默认；账号表「并发」列可点击单独设置（1–64），写入 `state.json` 并实时生效；并发满自动换号。 |
 > | **并发等待队列** | 全部账号并发满时等待 `pool.concurrency_wait_timeout`（默认 30s），排队上限 `pool.concurrency_wait_queue`（默认 100）；排队满回 429 `gateway_queue_full`，等待超时回 429 `gateway_concurrency_limit`，完全没号回 503。 |
 > | **账号池筛选与静默刷新** | 顶部状态卡（账号总数 / 可用 / 冷却中 / 已禁用 / 已暂停选号）可点击筛选账号表，默认只显示「可用」；轮询刷新改为内容不变不动 DOM，表格内编辑/下拉操作期间不重建，消除闪烁与输入打断。 |
 > | **账号固定代理常显** | 账号「出口」下拉直接列出全部代理（随机 / 直连 / 固定代理），不再等 focus 才填充；每个账号可单独绑定固定代理。 |
@@ -42,7 +42,7 @@
 > | **账号优先级** | 账号表新增「优先级」列，可点击设置 `0–9999`（默认 `0`，数字越大越优先），写入 `state.json` 并实时生效。优先级是选号最高排序键：先收敛到最高优先级组，同组内才走快过期 / 模型成本分层 / 加权随机 / 轮询 / 顺序耗尽；高优先级号冷却、并发满、模型不可用或积分保底时立即降级；裸模型名跨域时两域一起比较，`preferred_realm` 仅在同优先级内决定先后，显式 `cn:` / `global:` 仍锁域；已有粘性绑定不被高优先级抢占，新会话按最高优先级分配。绑定号临时故障（冷却 / 并发满 / 模型限流 / 积分保底等）时保留原绑定，本请求临时用别的号且不改绑，原号在 TTL 内恢复后自动切回（故障顶替期间不续期 TTL，与 sub2api 的 `PreserveStickyBinding` 口径一致）。同时修复裸模型名粘性校验只查 CN 域、绑定到 Global 后下一轮被误判失效的问题（开启跨域回退时粘性校验/新分配合并两域）。 |
 > | **账号 JSON 导入扩展** | 「导入 JSON」自动识别三种形态：插件 OAuth 单对象（`auth` + `account` 嵌套，可直接导入桌面端凭证文件）、这类对象的数组、cockpit tools 数组；支持一次多选文件，改为后端异步任务 + `202`/进度轮询，实时显示 `8/99`（已处理/总数），刷新页面后进度仍显示直到完成，一批未完成前拒绝新导入（409）；按 UID 去重（批内重复或号池已存在直接跳过，不覆盖凭证/不重跑签到）。导入后动作与 cockpit 一致：CN 签到、global 注册激活 + trial、查余额并自动解禁。 |
 > | **账号池排序与缓存修复** | 表头点击按账号名/积分/成功数/优先级/最近成功时间排序，再点反向，状态缓存在浏览器 localStorage，刷新恢复。面板页面与静态资源加 `Cache-Control: no-store`，避免镜像升级后浏览器继续用旧 index.html/app.js 导致「点了没反应」；排序改用事件委托并在重绘前主动 blur 表格焦点，避免焦点保护挡住重绘。 |
-> | **并发 / RPM / TPM 统计** | 顶部统计新增「并发占用 `4 / 99`」：分子为可用账号当前在途之和，分母为各自生效并发上限之和（默认国内 3 / 国际 2，含已占满账号）；与「可用」卡同口径，冷却、熔断、降权、禁用、暂停的号不计入。旁边新增 RPM / TPM，口径对齐 sub2api 主仪表盘：最近 5 分钟总量 ÷ 5 得到平均每分钟；RPM 计请求尝试数（含失败），TPM 计 prompt + completion（不含 cache 命中）。300 个秒级环形桶内存计算，不落盘、重启清零。 |
+> | **并发 / RPM / TPM 统计** | 顶部统计新增「并发占用 `4 / 99`」：分子为可用账号当前并发之和，分母为各自生效并发上限之和（默认国内 3 / 国际 2，含已占满账号）；与「可用」卡同口径，冷却、熔断、降权、禁用、暂停的号不计入。旁边新增 RPM / TPM，口径对齐 sub2api 主仪表盘：最近 5 分钟总量 ÷ 5 得到平均每分钟；RPM 计请求尝试数（含失败），TPM 计 prompt + completion（不含 cache 命中）。300 个秒级环形桶内存计算，不落盘、重启清零。 |
 > | **零积分号跳过付费模型** | 已确认归零（`credits=0` 且曾真实观测过余额）的账号不再打付费/倍率未知模型，避免上游 402 → 硬冷却到次日 04:00（用户看到的「降级/暂停」）；仅明确免费的模型（本地实测免费或目录倍率 0）照常放行。普通选号、粘性命中、全冷却兜底、跨域 servable 共用判据；优先级、粘性都越不过。余额未观测的新号（`credits=0` 只是缺省）不拦，签到/查余额回血后自动恢复；`credits_observed` 持久化避免重启误伤。`credit_floor` 原有语义保持不变。 |
 > | **随机出口避开账号绑定代理** | 账号池选「随机」且未绑定固定代理时，优先从「健康且没有被任何账号 `fixed` 绑定」的代理里等概率随机，避免撞到别的号专属出口；`Bind`/`Unbind` 实时生效。代理池「健康检查」新增设置：默认 `fallback`（无空闲代理时回退全池健康代理随机），可选 `strict`（绝不占用已绑定代理，改走总代理/直连兜底）。仅统计账号级绑定，realm 默认 fixed 仍可被随机命中；设置写入 `proxy-pool.json`。 |
 > | **模型级阻塞状态码对齐** | 全池某模型 6004 限流 → 429 `model_rate_limited`（可退避重试）；全池 11102 / 11158 模型不可用 → 404 `model_not_found`（换模型才有用，原 400 `model_unavailable` 会让客户端误判为请求参数错误）；无可用账号 → 503 `no_healthy_account`。 |
@@ -54,7 +54,7 @@
 > | **taskjobs 持久化** | 账号后台任务写入 `task-jobs.json`，重启恢复 interrupted 作业；任务中心新增作业列表与启动接口，支持 202 + 轮询。 |
 > | **代理链式拨号修复** | 修复 HTTP(S) 池代理承载明文 HTTP 目标时 `DialContext` 绕过总代理链式拨号的问题。 |
 > | **编译恢复** | 补齐 `internal/server/continue.go`、`internal/upstream/output_budget.go` 等缺失依赖，修复半合并导致的编译失败。 |
-> | **账号池排序三态 + 落库** | 表头点击改为三态循环：降序 → 升序 → 取消（取消回后端默认顺序）。可排序列扩到 9 个：账号、积分、剩余%、成功数、优先级、当前在途并发、请求次数、总 Token、最近成功；其中「剩余%」为新增列（企业版不限量按 100%），「用量」拆成「请求次数（含延迟）」与「Token（含速率）」两列。排序状态存 `panel.account_sort`（写 config.json，所有浏览器共享，防抖 1 秒落盘），overview 每轮下发、多设备自动跟随；localStorage 只做首屏缓存与旧值一次性迁移。移动端（≤760px）表头会被卡片模式隐藏，因此账号池右上角「默认排序」按钮改为「排序·积分▼」式的排序面板：点开列出 9 个字段，点一项循环三态，底部「清除排序」，与表头点击共享同一份状态。 |
+> | **账号池排序三态 + 落库** | 表头点击改为三态循环：降序 → 升序 → 取消（取消回后端默认顺序）。可排序列扩到 9 个：账号、积分、剩余%、成功数、优先级、当前并发并发、请求次数、总 Token、最近成功；其中「剩余%」为新增列（企业版不限量按 100%），「用量」拆成「请求次数（含延迟）」与「Token（含速率）」两列。排序状态存 `panel.account_sort`（写 config.json，所有浏览器共享，防抖 1 秒落盘），overview 每轮下发、多设备自动跟随；localStorage 只做首屏缓存与旧值一次性迁移。移动端（≤760px）表头会被卡片模式隐藏，因此账号池右上角「默认排序」按钮改为「排序·积分▼」式的排序面板：点开列出 9 个字段，点一项循环三态，底部「清除排序」，与表头点击共享同一份状态。 |
 > | **任务目录单一来源 + 能力标注** | 任务清单从前端 `AUTO_TASKS` 硬编码改为后端 `GET /panel/api/tasks/actions` 下发（code/名称/说明/能力），前端只按 `auto` / `desktop` / `manual` 渲染「一键完成」按钮或「需桌面端」「人工任务」标签；上游下发但目录里没有的任务码标「官方新任务」，不再静默只给「接受」。 |
 > | **补齐 7 个新任务** | 新增 `skill_share`（真实 asset-share 渠道 + `skill_share_channel_action` 上报）、`expert_use_maidehao` / `expert_use_douyinyin` / `expert_use_shangjia_xuanchuan` / `expert_use_bowangwang` / `WorkBuddy_Valorant`（指定专家 ID 的召唤+使用链），并把 `wb_finder_follow` / `Expert_Philanthropy` 登记为人工任务；专家类任务上游活动下线会失效，失败只影响单项。 |
 > | **5.13.2 登录协议对齐** | 登录改走官方桌面端 `platform=workbuddy`/`workbuddy-ai` + 真机头（不再 `platform=CLI`）；补 5.13.2 新增 `/v2/plugin/auth/sessions/report` + `/heartbeat` 登录会话心跳（每小时）；401 先 refresh 求证再禁用（接线 `VerifySessionByRefresh`）；默认版本 5.13.2 / CLI 2.185.0 与桌面指纹更新。 |
@@ -118,3 +118,26 @@
 > 追加（提交 `6ab851f`）：实测发现 `glm-5.1` 这类「只思考」模型**不带** `reasoning_effort`
 > 会被上游 400 `11133`（request parameters were rejected by the model provider），带
 > `medium` 即 200。已对「合法档位恰好一个」的模型自动补默认档；多档模型不干预。
+
+
+---
+
+## 后续新增功能（对应本 fork 1.18.4–1.19.0）
+
+### X-Device-Token 全链路（1.18.4 / 1.18.5）
+
+- `upstream.device_token` / `upstream.device_token_file`：全局兜底；`device_token_file` 可指向单文件，也可指向目录（`<uid>.txt` / `<uid>` / 登录阶段 `default.txt`），文件热读缓存 5 秒，令牌上限 64KiB。
+- 面板 API：`GET /panel/api/device_token`（脱敏状态）、`PUT /panel/api/device_token`、`DELETE /panel/api/device_token`、`POST /panel/api/device_token/refresh`；按号同款接口为 `/panel/api/accounts/{uid}/device_token`。
+- 内置 SDK 供给器：`upstream.device_token_sdk_dir` + `upstream.device_token_node`。SDK 由宿主机挂载（不打包进镜像），Dockerfile 只在 amd64 安装 wine；后台每 4 分钟自动调用官方 turing-sdk 生成令牌，失败 1 分钟重试，内存全局 TTL 15 分钟。状态接口的 `auto` 字段可看启用/上次成功/下次/最近错误。
+- 令牌注入 CommonHeaders（chat / refresh / presence / 模型 / 额度等）与登录 `auth/state`、`auth/token`、`login/account` 全链路；登录时写入账号凭证 `device_token`。
+- 会话吊销：`GET /v2/plugin/auth/sessions/status`、`POST /panel/api/accounts/{uid}/session_status`；`overview` 账号带 `session_status`，12153/401 禁用后异步探测。
+
+### 小浣熊（xiaohuanxiong）第二 provider（1.19.0）
+
+- 同端口入口：`/xhx/v1/*` 独立入口；同时 `/v1` 支持 `xhx:<模型>` 前缀，`/v1/models` 合并两家模型。
+- 账号池页顶部 `WorkBuddy | 小浣熊` 双标签；小浣熊有独立 `auths/xhx`、`data/xhx-state.json`、账号池/用量/签到/余额。
+- 配置段 `xiaohuanxiong`：`enabled`、`auth_dir`、`state_file`、`default_model`、`model_prefix`（默认 `xhx:`）、`include_upstream_hidden`、`upstream`（LLM/Auth/Points/Origin/client_version）、`device.chat_send_device_id`；其余公共设置（api_key、timeout、prompt、schedule、日志）沿用顶层。
+- 导入：通用「导入 JSON」与 `POST /panel/api/xhx/accounts/import` 均支持 `agent2api-account` 格式（`accessToken` / `expiresAt` / `name` / `pluginPublic.userId` / `pluginSecret`）。
+- 可信设备：`POST /panel/api/xhx/accounts/{uid}/bind_device`，`client_device_id` 落账号文件，`device_bound` 展示；签到资格按可信设备口径。
+- 模型路由：`models.bare_ids` 打开时两家都输出裸 ID；`pool.preferred_realm` 支持 `xhx`（小浣熊优先），用于同名裸模型的来源选择。
+- 小浣熊账号行支持优先级、单号并发（默认 3，覆盖 0–64）点击编辑、排序/筛选、成功失败/请求/Token/最近成功统计。**全项目统一使用「并发」术语。**

@@ -28,14 +28,14 @@ type entry struct {
 	lastActive time.Time
 }
 
-// Config 路由依赖；Available 返回"可用账号"（healthy 且未占满在途）的有序 uid 列表，
+// Config 路由依赖；Available 返回"可用账号"（healthy 且未占满并发）的有序 uid 列表，
 // 由 pool.AvailableUIDs 提供。Store 可为 redisstore.Noop（纯内存）。
 type Config struct {
 	TTL        time.Duration
 	GCInterval time.Duration
 	Store      redisstore.Store
 	Available  func() []string
-	// AvailableForModel 按请求模型返回"在该模型上可用"的账号（healthy 且未占满在途，
+	// AvailableForModel 按请求模型返回"在该模型上可用"的账号（healthy 且未占满并发，
 	// 且未被该模型限流/限额）。nil 时回落 Available（无模型维度，行为与引入前一致）。
 	//
 	// 该列表同时用于**校验已绑定账号是否仍可用**，因此不应按优先级过滤：已绑定的
