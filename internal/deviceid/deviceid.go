@@ -1,7 +1,7 @@
 // Package deviceid 持久化每账号的网关设备身份（data/device-ids/<uid>.json）。
 //
 // 每个账号一个 device_id：登录 /auth/state 时先生成一个候选，登录成功即绑定到该
-// uid 并落盘；之后 sessions/report 与再次登录都用同一个值。文件内容：
+// uid 并落盘；后续登录复用同一个值。文件内容：
 // {"device_id":"<uuid>","device_name":"workbuddy2api"}。
 package deviceid
 

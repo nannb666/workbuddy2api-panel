@@ -2209,6 +2209,7 @@ const CFG_MAP = {
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],
   device_token_sdk_dir: ['upstream', 'device_token_sdk_dir'], device_token_node: ['upstream', 'device_token_node'],
+  device_token_sdk_enabled: ['upstream', 'device_token_sdk_enabled'],
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'], prompt_fallback: ['prompt', 'fallback'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
@@ -2308,10 +2309,12 @@ async function loadDeviceTokenStatus() {
     const d = await api('device_token');
     const a = d.auto || {};
     const sum = $('dtSummary'), er = $('dtError');
+    const runBtn = $('btnDeviceTokenRun');
     if (sum) sum.textContent = a.enabled
       ? ('已启用 · 当前令牌' + (d.ready ? ('就绪（' + (d.token_len || 0) + ' 字节）') : '未就绪'))
-      : '未启用（未配置 SDK 目录）';
+      : (a.configured ? '未开启（已配置 SDK 目录，需勾选启用）' : '未启用（未配置 SDK 目录）');
     if (er) er.textContent = a.last_error ? ('最近错误：' + a.last_error) : '';
+    if (runBtn) runBtn.disabled = !a.enabled;
     if (!a.enabled) { box.innerHTML = ''; return; }
     const iv = a.interval_seconds ? Math.round(a.interval_seconds / 60) + ' 分钟' : '—';
     const cards = [
@@ -2334,7 +2337,7 @@ if ($('btnDeviceTokenRun')) $('btnDeviceTokenRun').onclick = async () => {
     setTimeout(loadDeviceTokenStatus, 800);
     setTimeout(loadDeviceTokenStatus, 4000);
   } catch (e) { toast(e.message, 'err'); }
-  finally { b.disabled = false; b.textContent = '立即获取'; }
+  finally { b.disabled = false; b.textContent = '立即获取'; loadDeviceTokenStatus(); }
 };
 /* ── 选号优先（行式列表，点一行切换 降序 → 升序 → 取消） ───────────── */
 const PREFER_FIELDS = [

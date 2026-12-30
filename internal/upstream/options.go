@@ -8,15 +8,16 @@ import (
 // Options 出站请求的运行时配置快照（面板保存后可整体热替换）。
 // 字段语义与 Client 上的同名字段一致；Options 是请求路径的唯一读取源。
 type Options struct {
-	UserAgent         string
-	ClientVersion     string
-	CliVersion        string
-	ClientName        string
-	DeviceToken       string
-	DeviceTokenFile   string
-	DeviceTokenSDKDir string
-	DeviceTokenNode   string
-	PassthroughIP     bool
+	UserAgent             string
+	ClientVersion         string
+	CliVersion            string
+	ClientName            string
+	DeviceToken           string
+	DeviceTokenFile       string
+	DeviceTokenSDKDir     string
+	DeviceTokenSDKEnabled bool
+	DeviceTokenNode       string
+	PassthroughIP         bool
 
 	ChatBaseCN        string
 	BillingBaseCN     string
@@ -40,23 +41,24 @@ func (c *Client) Options() Options {
 		return *p
 	}
 	o := Options{
-		UserAgent:         c.UserAgent,
-		ClientVersion:     c.ClientVersion,
-		CliVersion:        c.CliVersion,
-		ClientName:        c.ClientName,
-		DeviceToken:       c.DeviceToken,
-		DeviceTokenFile:   c.DeviceTokenFile,
-		DeviceTokenSDKDir: c.DeviceTokenSDKDir,
-		DeviceTokenNode:   c.DeviceTokenNode,
-		PassthroughIP:     c.PassthroughIP,
-		ChatBaseCN:        c.ChatBaseCN,
-		BillingBaseCN:     c.BillingBaseCN,
-		WebBaseCN:         c.WebBaseCN,
-		ChatBaseGlobal:    c.ChatBaseGlobal,
-		BillingBaseGlobal: c.BillingBaseGlobal,
-		GlobalEnabled:     c.GlobalEnabled,
-		HeaderTimeout:     c.HeaderTimeout,
-		IdleTimeout:       c.IdleTimeout,
+		UserAgent:             c.UserAgent,
+		ClientVersion:         c.ClientVersion,
+		CliVersion:            c.CliVersion,
+		ClientName:            c.ClientName,
+		DeviceToken:           c.DeviceToken,
+		DeviceTokenFile:       c.DeviceTokenFile,
+		DeviceTokenSDKDir:     c.DeviceTokenSDKDir,
+		DeviceTokenSDKEnabled: c.DeviceTokenSDKEnabled,
+		DeviceTokenNode:       c.DeviceTokenNode,
+		PassthroughIP:         c.PassthroughIP,
+		ChatBaseCN:            c.ChatBaseCN,
+		BillingBaseCN:         c.BillingBaseCN,
+		WebBaseCN:             c.WebBaseCN,
+		ChatBaseGlobal:        c.ChatBaseGlobal,
+		BillingBaseGlobal:     c.BillingBaseGlobal,
+		GlobalEnabled:         c.GlobalEnabled,
+		HeaderTimeout:         c.HeaderTimeout,
+		IdleTimeout:           c.IdleTimeout,
 	}
 	if c.HTTP != nil {
 		o.HTTPTimeout = c.HTTP.Timeout

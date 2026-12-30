@@ -4,9 +4,13 @@ package upstream
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
@@ -195,14 +199,15 @@ func (c *Client) injectAgentHeaders(req *http.Request) {
 	req.Header.Set("X-Agent-Intent", "craft")
 	req.Header.Set("X-Agent-Type", "main")
 	req.Header.Set("X-Agent-Runtime", "local-agent")
+	req.Header.Set("X-Agent-Core", "agent-cli")
+	req.Header.Set("X-Feature-Module", "local-task")
 }
 
-// injectStainlessHeaders 官方 SDK 7.39.0 自动带的 8 个 X-Stainless-* 头。
-// 一旦发送就必须与 SDK/运行时版本一致（发错比不发更容易被识别为伪造）。
+// injectStainlessHeaders 注入官方 SDK 的 X-Stainless-* 指纹头。
+// 按 5.13.2 真机头组对齐：chat 不再发送 X-Stainless-Timeout。
 func (c *Client) injectStainlessHeaders(req *http.Request) {
 	h := req.Header
 	h.Set("X-Stainless-Retry-Count", "0")
-	h.Set("X-Stainless-Timeout", "1200")
 	h.Set("X-Stainless-Lang", "js")
 	h.Set("X-Stainless-Package-Version", "7.39.0")
 	h.Set("X-Stainless-OS", "Windows")
@@ -217,6 +222,8 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	// Accept 非流式默认 application/json（D6：去掉宽松的 text/plain, */*）。
 	// chat 流式路径在 ChatHeaders 覆盖为 event-stream。
 	req.Header.Set("Accept", "application/json")
+	// X-Product 是 SKU 段，桌面端实测恒为 SaaS，与产品名/IDE 名无关。
+	req.Header.Set("X-Product", "SaaS")
 	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	origin := originRefererFor(a)
 	req.Header.Set("Origin", origin)
@@ -233,7 +240,7 @@ func (c *Client) CommonHeaders(req *http.Request, a *auth.Auth) {
 	c.injectAccountStableHeaders(req, a)
 	// 5.11+ 桌面端身份头（X-Client-*）：所有第一方请求都带。
 	c.injectClientIdentityHeaders(req, a)
-	// 设备风控头：补进全量公共头族，覆盖普通 API / 登录后的 refresh / presence / 模型目录等。
+	// 设备风控头：补进全量公共头族，覆盖普通 API / 登录后的 refresh / 模型目录等。
 	c.injectDeviceToken(req, a)
 }
 
@@ -243,6 +250,37 @@ func acceptLanguageFor(a *auth.Auth) string {
 		return "en-US"
 	}
 	return "zh-CN"
+}
+
+// injectIdentityHeaders 注入桌面端身份头族（X-Auth-Method / X-Userinfo）。
+// 5.13.x 个人号也会发送：Method 恒为 bearer，X-Userinfo 为 base64(JSON)，
+// 其中 owner_uin 仅企业号有值时写入，避免凭空多出空字段。
+func (c *Client) injectIdentityHeaders(req *http.Request, a *auth.Auth) {
+	if a == nil || a.UID == "" {
+		return
+	}
+	req.Header.Set("X-Auth-Method", "bearer")
+	payload := map[string]any{
+		"uin":          a.UID,
+		"token_source": "bearer",
+	}
+	if enterprise := strings.TrimSpace(a.EnterpriseID); enterprise != "" {
+		payload["owner_uin"] = enterprise
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req.Header.Set("X-Userinfo", base64.StdEncoding.EncodeToString(raw))
+}
+
+// privateDataHeaderValue 出站 X-Private-Data 取值：企业版默认关闭模型优化取 true，
+// 个人号默认开启模型优化取 false（对齐 5.13.2 真机抓包）。
+func privateDataHeaderValue(a *auth.Auth) string {
+	if a != nil && strings.TrimSpace(a.EnterpriseID) != "" {
+		return "true"
+	}
+	return "false"
 }
 
 // injectCodeBuddyRequest 在 req 注入 X-CodeBuddy-Request: 1。
@@ -269,8 +307,18 @@ type ChatMeta struct {
 // meta 为会话头族元数据（纯新增，不改既有头），见 injectConversationHeaders。
 func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, meta ChatMeta) {
 	c.CommonHeaders(req, a)
+	// chat 出站不再携带浏览器语义头与账号稳定设备头；公共头层仍服务 REST/RPC 接口，
+	// 这里只对 chat 做剥离，避免影响其它接口。
+	req.Header.Del("Origin")
+	req.Header.Del("Referer")
+	req.Header.Del("Accept-Language")
+	req.Header.Del("X-Requested-With")
+	req.Header.Del("X-Machine-ID")
+	req.Header.Del("X-Session-ID")
 	// chat 的 Accept 对齐官方 SDK 默认（application/json），不再写 event-stream。
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Private-Data", privateDataHeaderValue(a))
+	c.injectIdentityHeaders(req, a)
 	c.injectAgentHeaders(req)
 	c.injectStainlessHeaders(req)
 	// AccessToken 加锁快照：keepalive 定时刷新会在 a.mu 内改写它，锁外直读构成数据竞争
@@ -311,7 +359,9 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// 设备风控头：auth 每号 > config 全局 > 文件兜底；空则不注入。
 	c.injectDeviceToken(req, a)
 	// 会话头族（对话/请求/消息/B3 链路），见 injectConversationHeaders。
-	c.injectConversationHeaders(req, meta)
+	c.injectConversationHeaders(req, a, meta)
+	// W3C baggage 传播头，与本次请求的会话/请求/链路 ID 保持一致。
+	c.injectBaggage(req, meta)
 }
 
 // injectGlobalChatHeaders global 账号（无企业 ID）的 chat 专属声明头，对齐 intl 项目
@@ -337,10 +387,11 @@ func (c *Client) injectGlobalChatHeaders(req *http.Request, a *auth.Auth) {
 //   - X-Conversation-Message-ID = X-Request-ID：消息级，每条独立（32 位 hex）。
 //   - X-Root-Request-ID：= conversationRequestID（根请求追踪）。
 //   - X-Trace-ID：入站透传或 = conversationRequestID。
-//   - X-B3-TraceId / X-B3-SpanId / X-B3-Sampled：链路族。B3 规范只认 16/32 hex
-//     TraceId 与 16 hex SpanId；入站 conversationRequestID 非法时 TraceId 回落
-//     messageID（恒 32 hex），SpanId 取 messageID[:16]（每消息新）。
-func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
+//   - X-B3-TraceId / X-B3-SpanId / X-B3-ParentSpanId / X-B3-Sampled：链路族。
+//     B3 规范只认 16/32 hex TraceId 与 16 hex SpanId；入站 conversationRequestID
+//     非法时 TraceId 回落 messageID（恒 32 hex），SpanId 每消息新生成。
+//   - b3 / traceparent：单头 B3 与 W3C traceparent，与 X-B3-* 同一组 trace/span。
+func (c *Client) injectConversationHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
 	convReqID := meta.ConversationRequestID
 	if convReqID == "" {
 		// 零值 meta（直接调 ChatHeaders 的调用方/测试）也要保证聚合主键必发：
@@ -366,13 +417,49 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 		traceID = convReqID
 	}
 	req.Header.Set("X-Trace-ID", traceID)
-	b3Trace := convReqID
+	// B3 跟随本次链路 trace；非法 trace 回落恒 32 hex 的消息级 ID。
+	b3Trace := traceID
 	if !validTraceID(b3Trace) {
-		b3Trace = messageID // 非法 B3 TraceId → 回落恒 32 hex 的消息级 ID
+		b3Trace = messageID
 	}
+	spanID := session.NewMessageID()[:16]
+	// 父 span 按账号 + 会话稳定派生：同一会话内多次调用共享父 span，但 SpanId 每次新值。
+	seed := conversationID
+	if a != nil && a.UID != "" {
+		seed = a.UID + "|" + conversationID
+	}
+	parentSpanID := session.RequestIDForKey("parent-span|" + seed)[:16]
 	req.Header.Set("X-B3-TraceId", b3Trace)
-	req.Header.Set("X-B3-SpanId", messageID[:16])
+	req.Header.Set("X-B3-SpanId", spanID)
+	req.Header.Set("X-B3-ParentSpanId", parentSpanID)
 	req.Header.Set("X-B3-Sampled", "1")
+	// B3 单头与 W3C traceparent 双发，值与 X-B3-* 保持一致。
+	req.Header.Set("b3", b3Trace+"-"+spanID+"-1-"+parentSpanID)
+	req.Header.Set("traceparent", "00-"+b3Trace+"-"+spanID+"-01")
+}
+
+// injectBaggage 注入 W3C baggage：客户端把会话/请求/链路 ID 放进逗号分隔列表。
+// 空值成员保留（buddyId= / buddyName=），与客户端的序列化形态一致。
+func (c *Client) injectBaggage(req *http.Request, meta ChatMeta) {
+	conv := req.Header.Get("X-Conversation-ID")
+	if conv == "" {
+		conv = meta.ConversationID
+	}
+	reqID := req.Header.Get("X-Conversation-Request-ID")
+	if reqID == "" {
+		reqID = meta.ConversationRequestID
+	}
+	trace := req.Header.Get("X-Trace-ID")
+	if trace == "" {
+		trace = req.Header.Get("X-B3-TraceId")
+	}
+	req.Header.Set("baggage", "buddyId=,buddyName="+
+		",workbuddy.prompt_request_id="+trace+
+		",workbuddy.client_send_time="+strconv.FormatInt(time.Now().UnixMilli(), 10)+
+		",codebuddy.session_id="+conv+
+		",workbuddy.client_platform=pc"+
+		",codebuddy.conversation_request_id="+reqID+
+		",x-agent-intent=craft")
 }
 
 // validTraceID 判断 B3 TraceId 是否合法：16 或 32 位 hex（大小写均可）。
@@ -404,20 +491,20 @@ func (c *Client) attributionClientName() string {
 // 仅在 chat/completions 路径生效（ChatHeaders 调用）。
 //
 // 默认（ClientName 空）即对齐官方 WorkBuddy 桌面端指纹：X-Agent-Purpose="conversation"
-// + X-IDE-Name/Type/Product="WorkBuddy" + X-IDE-Version=client_version，上游用量归因
-// 不再出现 client/agentPurpose 为空的「网关特征」。显式 ClientName="SaaS" 还原旧行为
-// （仅 X-Product="SaaS"，不设 X-IDE-*）；配其他值则四头跟随该值。
+// + X-IDE-Name/Type="WorkBuddy" + X-IDE-Version=client_version，上游用量归因
+// 不再出现 client/agentPurpose 为空的「网关特征」。X-Product 恒为 SaaS（SKU 段，与
+// 产品名无关）；显式 ClientName="SaaS" 时不设 X-IDE-*，配其他值则 X-IDE-* 跟随该值。
 func (c *Client) injectAttribution(req *http.Request) {
 	name := c.attributionClientName()
+	// X-Product 是 SKU 段，桌面端恒为 SaaS；X-IDE-* 才跟随产品名。
+	req.Header.Set("X-Product", "SaaS")
 	if name == "SaaS" {
-		req.Header.Set("X-Product", "SaaS")
 		return
 	}
 	req.Header.Set("X-Agent-Purpose", "conversation")
 	req.Header.Set("X-IDE-Name", name)
 	req.Header.Set("X-IDE-Type", name)
 	req.Header.Set("X-IDE-Version", c.clientVersion())
-	req.Header.Set("X-Product", name)
 }
 
 // injectClientIP 在 PassthroughIP 开启时把 clientIP 参数透传给上游（三等价头）。

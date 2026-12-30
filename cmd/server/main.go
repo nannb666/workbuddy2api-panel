@@ -89,7 +89,7 @@ func main() {
 	}
 
 	// 每账号设备身份：登录 /auth/state 生成候选中选，登录成功绑定 uid；
-	// sessions/report 共用同一个值（data/device-ids/<uid>.json）。
+	// 后续登录与设备相关请求复用同一个值（data/device-ids/<uid>.json）。
 	if cfg.APIKey == "" {
 		log.Printf("WARN: api_key 为空：网关与面板所有接口都不鉴权（listen=%s）", cfg.Listen)
 		if !listenOnlyLoopback(cfg.Listen) {
@@ -97,7 +97,6 @@ func main() {
 		}
 	}
 	deviceIDs := deviceid.NewStore(stateSibling(cfg.StateFile, "device-ids"))
-	presenceDir := stateSibling(cfg.StateFile, "session-presence")
 
 	auths, err := auth.LoadDir(cfg.AuthDir)
 	if err != nil {
@@ -210,6 +209,7 @@ func main() {
 	up.DeviceToken = cfg.Upstream.DeviceToken
 	up.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
 	up.DeviceTokenSDKDir = cfg.Upstream.DeviceTokenSDKDir
+	up.DeviceTokenSDKEnabled = cfg.Upstream.DeviceTokenSDKEnabled
 	up.DeviceTokenNode = cfg.Upstream.DeviceTokenNode
 	up.PassthroughIP = cfg.Upstream.PassthroughIP
 	// global realm 路由（config global 段）：上游侧开关（第一道闸）+ base 覆盖；
@@ -240,7 +240,6 @@ func main() {
 	sch := scheduler.New(scheduler.Config{
 		Pool:           p,
 		Upstream:       up,
-		DeviceIDs:      deviceIDs,
 		CheckinHours:   cfg.Schedule.CheckinHours,
 		KeepaliveHours: cfg.Schedule.KeepaliveHours,
 		BlackcatHours:  cfg.Schedule.BlackcatHours,
@@ -370,7 +369,6 @@ func main() {
 		ProxyPool:   proxies,
 		AuthDir:     cfg.AuthDir,
 		DeviceIDs:   deviceIDs,
-		PresenceDir: presenceDir,
 		APIKey:      cfg.APIKey,
 		RedisMode:   redisMode,
 		StickyCount: sessCount,
@@ -440,7 +438,6 @@ func main() {
 	// 代理池健康探测与总代理周期探测；ctx 取消时 Run 退出，Close 由 defer 负责。
 	go proxies.Run(ctx)
 	go sch.Run(ctx)
-	sch.StartSessionPresence(ctx, stateSibling(cfg.StateFile, "session-presence"))
 	go up.RunDeviceTokenFeeder(ctx)
 
 	// 启动即预热模型积分倍率表：倍率只在 FetchModels/FetchGlobalModelInfos 成功时
@@ -694,6 +691,7 @@ func upstreamOptionsFrom(cur upstream.Options, cfg *Config) upstream.Options {
 	o.DeviceToken = cfg.Upstream.DeviceToken
 	o.DeviceTokenFile = cfg.Upstream.DeviceTokenFile
 	o.DeviceTokenSDKDir = cfg.Upstream.DeviceTokenSDKDir
+	o.DeviceTokenSDKEnabled = cfg.Upstream.DeviceTokenSDKEnabled
 	o.DeviceTokenNode = cfg.Upstream.DeviceTokenNode
 	o.PassthroughIP = cfg.Upstream.PassthroughIP
 	o.GlobalEnabled = cfg.Global.Enabled

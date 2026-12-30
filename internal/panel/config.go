@@ -15,11 +15,14 @@ import (
 )
 
 // configEnvLocks 返回由 Docker 环境变量强制覆盖、面板不可编辑的配置路径→变量名。
-// 当前只把设备令牌 SDK 的两个路径字段纳入（WB2A_DEVICE_TOKEN_SDK_DIR/NODE）。
+// 当前把设备令牌 SDK 的目录、运行器与总开关纳入环境锁定。
 func configEnvLocks() map[string]string {
 	out := map[string]string{}
 	if strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_SDK_DIR")) != "" {
 		out["upstream.device_token_sdk_dir"] = "WB2A_DEVICE_TOKEN_SDK_DIR"
+	}
+	if strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_SDK_ENABLED")) != "" {
+		out["upstream.device_token_sdk_enabled"] = "WB2A_DEVICE_TOKEN_SDK_ENABLED"
 	}
 	if strings.TrimSpace(os.Getenv("WB2A_DEVICE_TOKEN_NODE")) != "" {
 		out["upstream.device_token_node"] = "WB2A_DEVICE_TOKEN_NODE"

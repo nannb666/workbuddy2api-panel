@@ -844,8 +844,8 @@ type Client struct {
 	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认（官方内置 CLI 2.137.1）。
 	CliVersion string
 
-	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
-	// 空 = 旧行为：X-Product="SaaS"，不设 X-IDE-*（向后兼容，不突变归因）。
+	// ClientName 用量归属头取值（X-IDE-Name / X-IDE-Type / X-IDE-Version）；X-Product 恒为 SaaS。
+	// 空 = 默认 WorkBuddy 桌面端形态并设置 X-IDE-*；配 "SaaS" 不设 X-IDE-*。
 	ClientName string
 
 	// PassthroughIP 是否透传客户端 IP 给上游（X-Forwarded-For/X-Real-IP 首段）。
@@ -858,8 +858,10 @@ type Client struct {
 
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token；支持单文件或按号目录，5 秒热读缓存）。
 	DeviceTokenFile string
-	// DeviceTokenSDKDir 官方 turing-sdk 目录（挂载进容器）；非空时启动内置供给器定时生成令牌。
+	// DeviceTokenSDKDir 官方 turing-sdk 目录（挂载进容器）；仅在开关开启时由内置供给器取令牌。
 	DeviceTokenSDKDir string
+	// DeviceTokenSDKEnabled SDK 取票总开关，默认 false；开启且目录非空才运行供给器。
+	DeviceTokenSDKEnabled bool
 	// DeviceTokenNode 运行 SDK 的 node/WorkBuddy-app.exe 路径；空则用 PATH 的 node。
 	DeviceTokenNode string
 

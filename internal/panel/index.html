@@ -1357,10 +1357,13 @@ socks5://user:pass@host:port"></textarea></label>
             <span class="grow"></span>
             <button type="button" class="xs" id="btnDeviceTokenRun">立即获取</button></header>
           <div class="pad">
+            <div class="switch"><span class="lb">启用 SDK 取票</span>
+              <input type="checkbox" name="device_token_sdk_enabled"></div>
+            <div class="hint">默认关闭；仅配置 SDK 目录不会运行。必须显式勾选后才会按周期取票，保存后立即生效。</div>
             <div class="grid2">
               <label class="fld"><span class="lb">SDK 目录</span>
                 <input name="device_token_sdk_dir" placeholder="/app/turing-sdk/sdk">
-                <span class="hint">宿主机挂载的官方 WorkBuddy turing-sdk 目录；留空 = 关闭内置供给器</span></label>
+                <span class="hint">宿主机挂载的官方 WorkBuddy turing-sdk 目录；需同时勾选上方开关才会取票</span></label>
               <label class="fld"><span class="lb">Node 可执行文件</span>
                 <input name="device_token_node" placeholder="/app/turing-sdk/node.exe">
                 <span class="hint">运行 SDK 的 node / WorkBuddy-app 可执行文件；留空 = PATH 里的 node</span></label>

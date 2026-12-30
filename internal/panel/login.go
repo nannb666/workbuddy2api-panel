@@ -24,7 +24,6 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
-	"github.com/linguo2625469/workbuddy2api-panel/internal/scheduler"
 )
 
 // loginSite 按 realm 返回官方登录站点（CN=workbuddy，global=workbuddy-ai）。
@@ -40,7 +39,7 @@ func loginEndpoints(realm string) (state, token, account, origin string) {
 // loginHTTP 设备授权专用 client：短超时、无 cookie（每请求携带 state，无会话态）。
 var loginHTTP = &http.Client{Timeout: 30 * time.Second}
 
-// loginDeviceHeaders 5.13.2 新增 device-report 头：auth/state 与 sessions/report 都要。
+// loginDeviceHeaders 5.13.2 登录请求头：auth/state 需要携带设备标识。
 // 每账号一个 device_id：loginStart 先生成候选 Identity，登录成功后绑定 uid 落盘。
 func loginDeviceHeaders(dev *deviceid.Identity) map[string]string {
 	name := dev.DeviceName
@@ -264,7 +263,7 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 	p.cfg.Pool.Add(a)
 	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
 	// 本次 /auth/state 用过的候选 device id 在登录成功后绑定到 uid，落盘供后续
-	// sessions/report 复用同一个值。
+	// 登录设备头复用同一个值。
 	dev := &deviceid.Identity{DeviceID: sess.DeviceID, DeviceName: sess.DeviceName}
 	if dev.DeviceID == "" {
 		if d, derr := deviceid.NewIdentity(); derr == nil {
@@ -275,17 +274,6 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		if err := p.cfg.DeviceIDs.Set(acct.UID, dev); err != nil {
 			log.Printf("panel: 保存设备身份 uid=%s: %v", acct.UID, err)
 		}
-	}
-	// 5.13.2 新登录会话服务：登录后立即上报设备并打一次心跳（失败不阻断登录）。
-	if err := p.cfg.Upstream.ReportSessionPresenceWithDevice(a, dev.DeviceID, dev.DeviceName); err != nil {
-		log.Printf("panel: 登录会话上报 uid=%s: %v", acct.UID, err)
-	} else if p.cfg.PresenceDir != "" {
-		if err := scheduler.MarkPresenceReported(p.cfg.PresenceDir, a, dev.DeviceID, dev.DeviceName); err != nil {
-			log.Printf("panel: 写 session-presence marker uid=%s: %v", acct.UID, err)
-		}
-	}
-	if _, err := p.cfg.Upstream.SessionHeartbeat(a); err != nil {
-		log.Printf("panel: 登录会话心跳 uid=%s: %v", acct.UID, err)
 	}
 	p.StartNewAccountTasks(acct.UID)
 	// 登录完成即自动探活：新 token 正常的话顺手解除 401/12153 的自动禁用，

@@ -12,10 +12,20 @@ func TestDeviceTokenAutoStatusTimingFields(t *testing.T) {
 		st.PushTTLSeconds != 900 || st.PollSeconds != 15 {
 		t.Fatalf("timing fields = %+v", st)
 	}
-	if st.Enabled != true || st.SDKDir != "/tmp/sdk" {
-		t.Fatalf("enabled/sdk = %+v", st)
+	if st.Enabled {
+		t.Fatalf("仅配置目录、未开启开关时不应视为已启用: %+v", st)
+	}
+	if !st.Configured || st.SDKDir != "/tmp/sdk" {
+		t.Fatalf("configured/sdk = %+v", st)
+	}
+	if err := c.TriggerDeviceTokenFeederNow(); err == nil {
+		t.Fatal("开关关闭时立即获取应报错")
+	}
+	c.DeviceTokenSDKEnabled = true
+	if got := c.deviceTokenAutoStatus(); got == nil || !got.Enabled {
+		t.Fatalf("开启后应视为已启用: %+v", got)
 	}
 	if err := (&Client{}).TriggerDeviceTokenFeederNow(); err == nil {
-		t.Fatal("未配置 SDK 目录时立即获取应报错")
+		t.Fatal("未开启 SDK 取票时立即获取应报错")
 	}
 }

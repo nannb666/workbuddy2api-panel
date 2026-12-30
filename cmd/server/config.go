@@ -201,8 +201,8 @@ type Config struct {
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（官方内置 CLI 2.137.1）。
 		CliVersion string `json:"cli_version"`
-		// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
-		// 空 = 旧行为 X-Product="SaaS" 不设 X-IDE-*；配 "WorkBuddy" 则四头跟随。
+		// ClientName 用量归属头取值（X-IDE-Name / X-IDE-Type / X-IDE-Version）；X-Product 恒为 SaaS。
+		// 空 = 默认 WorkBuddy 桌面端形态并设置 X-IDE-*；配 "SaaS" 不设 X-IDE-*。
 		ClientName string `json:"client_name"`
 		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底；空 = 不注入。
 		// 每号 auth 文件的 device_token 键优先于本项。
@@ -210,8 +210,10 @@ type Config struct {
 		// DeviceTokenFile device token 文件/按号目录路径兜底（5 秒热读缓存）。
 		DeviceTokenFile string `json:"device_token_file"`
 		// DeviceTokenSDKDir 官方 WorkBuddy desktop 的 turing-sdk 目录（宿主机挂载进容器，不打包进镜像）。
-		// 非空时后台每 4 分钟自动调用 SDK 生成 token（4 分钟刷新，失败 1 分钟重试）。
+		// 需同时把 DeviceTokenSDKEnabled 置为 true 才会启动取票；仅配置目录不会自动运行。
 		DeviceTokenSDKDir string `json:"device_token_sdk_dir"`
+		// DeviceTokenSDKEnabled SDK 取票总开关，默认 false；显式开启且目录非空时才运行供给器。
+		DeviceTokenSDKEnabled bool `json:"device_token_sdk_enabled"`
 		// DeviceTokenNode 运行 SDK 的可执行文件（Windows 的 node.exe / WorkBuddy-app.exe；空=PATH node）。
 		DeviceTokenNode string `json:"device_token_node"`
 		// BlockedDumpDir 内容拦截最终 400 时的出站 body 落盘目录（空 = 不落盘，含 prompt 原文）。
@@ -562,6 +564,11 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_SDK_DIR"); v != "" {
 		c.Upstream.DeviceTokenSDKDir = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_SDK_ENABLED"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Upstream.DeviceTokenSDKEnabled = b
+		}
 	}
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_NODE"); v != "" {
 		c.Upstream.DeviceTokenNode = v

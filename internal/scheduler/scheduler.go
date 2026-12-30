@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
-	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfmt"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
@@ -27,11 +26,10 @@ import (
 type Config struct {
 	Pool           *pool.Pool
 	Upstream       *upstream.Client
-	DeviceIDs      *deviceid.Store // 每账号设备身份（sessions/report 用）
-	CheckinHours   []int           // 默认 [9, 21]
-	KeepaliveHours []int           // 默认 [22]
-	BlackcatHours  []int           // 默认 [23]：夜猫子（23:00–08:00 计数窗口）
-	GrowthHours    []int           // 默认 [1]：成长任务队列（Sequential 族每日零点解锁一环，
+	CheckinHours   []int // 默认 [9, 21]
+	KeepaliveHours []int // 默认 [22]
+	BlackcatHours  []int // 默认 [23]：夜猫子（23:00–08:00 计数窗口）
+	GrowthHours    []int // 默认 [1]：成长任务队列（Sequential 族每日零点解锁一环，
 	// 01:00 自动扫描+执行；避开零点整防解锁竞态）
 
 	// ExpiringSoonWindow 快过期积分窗口：签到/余额刷新查余额时，把到期时间

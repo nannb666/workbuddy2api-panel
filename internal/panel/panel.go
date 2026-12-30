@@ -16,7 +16,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,15 +39,14 @@ import (
 
 // Config 面板依赖（main 装配注入）。
 type Config struct {
-	Pool        *pool.Pool
-	Upstream    *upstream.Client
-	Scheduler   *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
-	AuthDir     string               // OAuth 登录完成后凭证落盘目录
-	DeviceIDs   *deviceid.Store      // 每账号设备身份（data/device-ids/<uid>.json）
-	PresenceDir string               // data/session-presence（账号删除时一并清 marker）
-	APIKey      string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
-	RedisMode   string               // "upstash" / "noop"，仅观测透出
-	Version     string               // 面板版本号（展示用）
+	Pool      *pool.Pool
+	Upstream  *upstream.Client
+	Scheduler *scheduler.Scheduler // 手动触发签到/保活；nil 时对应接口返回 501
+	AuthDir   string               // OAuth 登录完成后凭证落盘目录
+	DeviceIDs *deviceid.Store      // 每账号设备身份（data/device-ids/<uid>.json）
+	APIKey    string               // 空 = 不鉴权（与主服务同语义）；与 Live 同时给出时 Live 优先
+	RedisMode string               // "upstash" / "noop"，仅观测透出
+	Version   string               // 面板版本号（展示用）
 
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
@@ -963,15 +961,10 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 			log.Printf("panel: remove uid=%s（代理绑定解绑失败: %v）", uid, err)
 		}
 	}
-	// 删除账号时把该账号的 device 身份和 session-presence marker 一并删掉。
+	// 删除账号时把该账号的 device 身份一并删掉。
 	if p.cfg.DeviceIDs != nil {
 		if err := p.cfg.DeviceIDs.Remove(uid); err != nil {
 			log.Printf("panel: remove uid=%s（设备身份删除失败: %v）", uid, err)
-		}
-	}
-	if p.cfg.PresenceDir != "" {
-		if err := os.Remove(filepath.Join(p.cfg.PresenceDir, uid+".json")); err != nil && !os.IsNotExist(err) {
-			log.Printf("panel: remove uid=%s（session-presence marker 删除失败: %v）", uid, err)
 		}
 	}
 	fileMsg := ""
