@@ -658,7 +658,6 @@ function renderAccounts(list) {
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
         '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
         '<button class="xs ghost" data-a="sessions" data-u="' + esc(s.uid) + '" title="设备管理：查看登录设备，可踢掉非当前设备的旧设备">设备管理</button>' +
-        '<button class="xs ghost" data-a="sessionstatus" data-u="' + esc(s.uid) + '" title="探测会话吊销状态（GET /v2/plugin/auth/sessions/status）">会话状态</button>' +
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
         (frozen ? '<button class="xs primary" data-a="revive" data-u="' + esc(s.uid) + '">解冻</button>'
@@ -1451,10 +1450,6 @@ $('accBody').addEventListener('click', async ev => {
       openTasks(u);
     } else if (a === 'sessions') {
       openSessions(u);
-    } else if (a === 'sessionstatus') {
-      const r = await api('accounts/' + encodeURIComponent(u) + '/session_status', { method: 'POST' });
-      if (r.revoked) toast('会话已吊销' + (r.reason ? '：' + r.reason : ''), 'err');
-      else toast('会话状态正常', 'ok');
     } else if (a === 'remove') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/remove', { method: 'POST' });
       toast(r.file_error ? '已移除（凭证文件删除失败：' + r.file_error + '）' : '已移除', 'ok');

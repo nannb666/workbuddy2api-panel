@@ -2,13 +2,11 @@
 package panel
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"time"
 
-	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -126,34 +124,4 @@ func (p *Panel) accountDeviceTokenClear(w http.ResponseWriter, r *http.Request) 
 	}
 	p.cfg.Upstream.ClearAccountDeviceToken(uid)
 	writeJSON(w, http.StatusOK, deviceTokenStatusMap(p.cfg.Upstream.AccountDeviceTokenStatus(a)))
-}
-
-func (p *Panel) accountSessionStatus(w http.ResponseWriter, r *http.Request) {
-	uid := r.PathValue("uid")
-	a := p.cfg.Pool.AuthByUID(uid)
-	if a == nil {
-		writeErr(w, http.StatusNotFound, "account not found")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-	res, err := p.cfg.Upstream.CheckSessionStatus(ctx, a)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	info := poolSessionStatus(res)
-	p.cfg.Pool.RecordSessionStatus(uid, info)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "revoked": info.Revoked, "reason": info.Reason, "title": info.Title,
-		"content": info.Content, "revoked_at": info.RevokedAt, "checked_at": info.CheckedAt,
-		"http_status": info.HTTPStatus,
-	})
-}
-
-func poolSessionStatus(res upstream.SessionStatusResult) pool.SessionStatusInfo {
-	return pool.SessionStatusInfo{
-		Revoked: res.Revoked, Reason: res.Reason, Title: res.Title, Content: res.Content,
-		RevokedAt: res.RevokedAt, CheckedAt: time.Now().UTC(), HTTPStatus: res.HTTPStatus,
-	}
 }
