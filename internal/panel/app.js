@@ -2101,8 +2101,8 @@ function reqQuotaCell(e) {
   return '<span title="当前号此模型 24 小时配额">剩余 ' + remain + '%</span><div class="metric-sub">' + esc(sub) + '</div>';
 }
 
-/* ── 请求事件（参考版 15 列大屏）────────────────────────────────────
-   桌面 15 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
+/* ── 请求事件（参考版 14 列大屏）────────────────────────────────────
+   桌面 14 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
    由 .event-tbl-wrap 内部左右滑动。 */
 function populateEventFilterOptions(list) {
   const modelSel = $('eventFilterModel');
@@ -2146,7 +2146,7 @@ function renderEventTable() {
   if ($('eventBadge')) $('eventBadge').textContent = '共 ' + filtered.length + ' 条事件';
   eventRows = filtered;
   if (!filtered.length) {
-    tb.innerHTML = '<tr><td colspan="15" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
+    tb.innerHTML = '<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
     return;
   }
   tb.innerHTML = filtered.map((e, i) => {
@@ -2199,7 +2199,6 @@ function renderEventTable() {
       '<td><div class="metric-main">' + esc(durSec) + '</div><div class="metric-sub">' + esc(ttfbSec) + '</div></td>' +
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
-      '<td class="num" title="实测消耗积分">' + reqCreditCell(e) + '</td>' +
       '<td class="quota-cell">' + reqQuotaCell(e) + '</td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
