@@ -635,7 +635,8 @@ func (p *Pool) RealmHealth(realm string) RealmHealth {
 			h.Degraded++
 		}
 		for _, mc := range e.modelCooldowns {
-			if !mc.Until.IsZero() && now.Before(mc.Until) {
+			until := modelCooldownUntil(mc)
+			if !until.IsZero() && now.Before(until) {
 				h.ModelCooled++
 				break
 			}
@@ -881,7 +882,8 @@ func (p *Pool) rateLimitedModelsLocked(e *entry, now time.Time) []RateLimitedMod
 	rows := make([]RateLimitedModel, 0, len(models))
 	for _, m := range models {
 		mc := e.modelCooldowns[m]
-		if !mc.Until.IsZero() && now.Before(mc.Until) {
+		until := modelCooldownUntil(mc)
+		if !until.IsZero() && now.Before(until) {
 			kind := "rate_limit"
 			if strings.HasPrefix(mc.Reason, "11102") {
 				kind = "model_unavailable"
@@ -889,11 +891,10 @@ func (p *Pool) rateLimitedModelsLocked(e *entry, now time.Time) []RateLimitedMod
 			row := RateLimitedModel{
 				Model:  m,
 				Kind:   kind,
-				Until:  mc.Until,
+				Until:  until,
 				Reason: mc.Reason,
 			}
-			// 上游原始重置墙钟：截断后 until==resetAt 时省略（omitempty），台账只显示真实恢复时刻。
-			if !mc.ResetAt.IsZero() && !mc.ResetAt.Equal(mc.Until) {
+			if !mc.ResetAt.IsZero() && !mc.ResetAt.Equal(until) {
 				row.ResetAt = mc.ResetAt
 			}
 			rows = append(rows, row)

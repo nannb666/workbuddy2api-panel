@@ -324,6 +324,23 @@ func (e *entry) healthy(now time.Time) bool {
 	return true
 }
 
+// modelCooldownUntil 返回该模型冷却的真实截止时刻。
+// 6004 带上游 reset_at 时只认 reset_at：忽略旧 state.json 中网关 2h 截断的 until，
+// 避免重启后仍按旧网关等待时间提前重试。
+func modelCooldownUntil(mc modelCooldown) time.Time {
+	if !mc.ResetAt.IsZero() {
+		return mc.ResetAt
+	}
+	return mc.Until
+}
+
+func stateModelCooldownUntil(mc stateModelCooldown) time.Time {
+	if !mc.ResetAt.IsZero() {
+		return mc.ResetAt
+	}
+	return mc.Until
+}
+
 // modelExempt 报告账号是否处于「6004 模型级软冷却」形态：存在任一有效的 6004
 // 模型级冷却（modelCooldowns 非空），且尚未禁用、未熔断。
 // 此形态下账号仅对限流中的模型不可用，对其他模型仍可选（issue #31）。
@@ -334,7 +351,7 @@ func (e *entry) modelExempt() bool {
 		return false
 	}
 	for _, mc := range e.modelCooldowns {
-		if !mc.AuditOnly && !mc.Until.IsZero() {
+		if !mc.AuditOnly && !modelCooldownUntil(mc).IsZero() {
 			return true
 		}
 	}
@@ -351,7 +368,8 @@ func (e *entry) modelCooled(now time.Time, reqModel string) bool {
 	if !ok || mc.AuditOnly {
 		return false
 	}
-	return !mc.Until.IsZero() && now.Before(mc.Until)
+	until := modelCooldownUntil(mc)
+	return !until.IsZero() && now.Before(until)
 }
 
 // healthyForModel 报告账号对指定 model 是否可选（含 6004 模型级独立冷却判定）：
@@ -409,7 +427,8 @@ func (e *entry) pruneExpiredModelCooldowns(now time.Time) {
 		return
 	}
 	for m, mc := range e.modelCooldowns {
-		if mc.Until.IsZero() || !now.Before(mc.Until) {
+		until := modelCooldownUntil(mc)
+		if until.IsZero() || !now.Before(until) {
 			delete(e.modelCooldowns, m)
 		}
 	}

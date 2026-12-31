@@ -395,8 +395,9 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 				st.Reason = mc.Reason
 			}
 			// 取最早解封：那才是"再等多久值得重试"的答案。
-			if !mc.Until.IsZero() && (st.Until.IsZero() || mc.Until.Before(st.Until)) {
-				st.Until = mc.Until
+			until := modelCooldownUntil(mc)
+			if !until.IsZero() && (st.Until.IsZero() || until.Before(st.Until)) {
+				st.Until = until
 			}
 		}
 	}
