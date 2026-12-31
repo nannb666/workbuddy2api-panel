@@ -17,6 +17,9 @@ let mdAll = [], mdProbes = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
 let reqFilter = { q: '', outcome: '' };
 let reqEntries = [];
+// 请求事件大屏：当前已载入的条目 + 当前筛选后的行序（点行打开上下文要按行序取）。
+let rawEventsData = [];
+let eventRows = [];
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
@@ -1919,27 +1922,30 @@ $('logChips').addEventListener('click', ev => {
 async function loadLogs() {
   const box = $('logBox');
   const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
-  const limit = ($('reqLimit') && $('reqLimit').value) || 100;
+  const limit = ($('eventFilterLimit') && $('eventFilterLimit').value) || 100;
   // 时间范围由归档侧过滤（不是前端筛已拉取的条目）：区间落在更早的时间段时，
   // 「最近 N 条」里根本不会有那些记录，必须让服务端按时间取。
   const rq = trangeQuery('reqRange', false);
   rq.set('limit', limit);
   try {
-    const [d, metrics, requestRows, credit] = await Promise.all([
+    const [d, metrics, ev, credit] = await Promise.all([
       api('logs'),
       api('request_metrics').catch(() => ({})),
       api('request_logs?' + rq.toString()).catch(() => ({ entries: [] })),
       api('credit_history?limit=' + creditLimitValue()).catch(() => null),
     ]);
     // 归档开启时以归档为准——「区间内没有记录」是一个真实结果，不能回落成内存里
-    // 的最近 100 条（那会把筛选条件之外、时间范围之外的请求显示出来）。
-    // 只有归档关闭时才回落到内存指标，保证没有归档的部署仍能看到最近请求。
+    // 的最近 100 条；只有归档关闭时才回落到内存指标，保证还能看到最近请求。
     const archiveOn = !!(metrics && metrics.archive && metrics.archive.enabled);
-    const recent = archiveOn ? (requestRows.entries || []) : (metrics.recent || []);
-    renderRequestMetrics(metrics, recent);
-    const entries = (d.entries || []).filter(e => logCh === 'all' || e.ch === logCh);
-    box.innerHTML = entries.length
-      ? entries.map(e => {
+    const entries = archiveOn ? (ev.entries || []) : (metrics.recent || []);
+    rawEventsData = entries;
+    reqEntries = entries;
+    populateEventFilterOptions(entries);
+    renderEventTable();
+    renderRequestMetrics(metrics);
+    const entries2 = (d.entries || []).filter(e => logCh === 'all' || e.ch === logCh);
+    box.innerHTML = entries2.length
+      ? entries2.map(e => {
         const lvl = /error|失败|错误/.test(e.text) ? ' e' : /warn|冷却|熔断/.test(e.text) ? ' w' : '';
         const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
         const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
@@ -1951,27 +1957,25 @@ async function loadLogs() {
     for (const e of (d.entries || [])) counts[e.ch] = (counts[e.ch] || 0) + 1;
     $('logNote').textContent = logCh === 'all'
       ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)
-      : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行';
+      : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries2.length + ' 行';
     renderCreditHistory(credit);
   } catch (e) { /* 概览已提示 */ }
 }
 
-function renderRequestMetrics(m, entries) {
+function renderRequestMetrics(m) {
   m = m || {};
   const a = m.archive || {};
-  $('reqSummary').textContent =
-    '已完成 ' + fmtTok(m.completed) +
-    ' · 成功 ' + (m.success_rate == null ? '—' : Number(m.success_rate).toFixed(1) + '%') +
-    ' · HTTP ' + (m.http_success_rate == null ? '—' : Number(m.http_success_rate).toFixed(1) + '%') +
-    ' · 平均 ' + fmtMs(m.avg_duration_ms) +
-    ' · 进行中 ' + String(m.concurrency || 0);
-  $('reqNote').textContent = a.enabled
+  if ($('reqStats')) $('reqStats').innerHTML =
+    usStat(fmtTok(m.completed), '已完成') +
+    usStat(m.success_rate == null ? '—' : Number(m.success_rate).toFixed(1) + '%', '完成成功率') +
+    usStat(m.http_success_rate == null ? '—' : Number(m.http_success_rate).toFixed(1) + '%', 'HTTP 成功率') +
+    usStat(fmtMs(m.avg_duration_ms), '平均耗时') +
+    usStat(String(m.concurrency == null ? (m.in_flight || 0) : m.concurrency), '进行中') +
+    usStat(fmtTok(a.files), '归档文件');
+  if ($('reqNote')) $('reqNote').textContent = a.enabled
     ? 'JSONL 归档 ' + fmtBytes(a.bytes) + (a.dropped_writes ? ' · 丢弃 ' + a.dropped_writes + ' 条' : '') +
       (a.last_error ? ' · 错误：' + a.last_error : '')
     : '仅内存指标，JSONL 归档已关闭';
-
-  reqEntries = entries || [];
-  renderRequestTable();
 }
 
 /* ── 积分历史（每次真实查到余额与上次比对，变动即留痕）─────────────────
@@ -2052,7 +2056,7 @@ function reqMatch(e, f) {
   f = f || reqFilter;
   if (f.outcome && String(e && e.outcome || '') !== f.outcome) return false;
   if (f.q) {
-    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.account, e && e.request_id]
+    const text = [e && e.client_ip, e && e.user_agent, e && e.model, e && e.model_eff, e && e.account, e && e.request_id, e && e.reasoning_effort]
       .filter(Boolean).join(' ').toLowerCase();
     for (const kw of f.q.toLowerCase().split(/\s+/).filter(Boolean)) {
       if (!text.includes(kw)) return false;
@@ -2082,56 +2086,185 @@ function reqCreditCell(e) {
   return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
 }
 
-/* renderRequestTable 渲染请求记录表。来源列是这一版的重点：IP 用等宽字体方便扫，
-   UA 单行截断（完整值在 title 里，行本身用 requestLogText 作 tooltip）。 */
-function renderRequestTable() {
-  const list = reqEntries.filter(e => reqMatch(e));
-  const tb = $('reqBody');
-  if (!tb) return;
-  tb.innerHTML = list.map(e => {
-    const when = e && e.time ? new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false }) : '—';
-    const ip = e && e.client_ip ? e.client_ip : '';
-    const ua = e && e.user_agent ? e.user_agent : '';
-    const rid = e && e.request_id ? e.request_id : '';
-    return '<tr title="' + esc(requestLogText(e)) + '">' +
-      '<td class="num">' + esc(when) + '</td>' +
-      '<td>' + reqOutcomeTag(e) + '</td>' +
-      '<td>' + esc(e && e.model || '—') + '</td>' +
-      '<td>' + esc(e && e.account || '—') + '</td>' +
-      '<td>' + (ip ? '<span class="clip ip" title="' + esc(ip) + '">' + esc(ip) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td class="num">' + fmtMs(e && e.duration_ms) + '</td>' +
-      '<td class="num">' + reqTokenCell(e) + '</td>' +
-      '<td class="num">' + reqCreditCell(e) + '</td>' +
-      '<td>' + (rid ? '<span class="clip rid" title="' + esc(rid) + '">' + esc(rid) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '</tr>';
-  }).join('') || '<tr><td colspan="10" class="empty">' +
-      (reqEntries.length ? '没有符合当前筛选条件的请求记录' : '暂无请求记录') + '</td></tr>';
-
-  const filtered = list.length !== reqEntries.length;
-  // 归档里的旧条目没有来源字段（该功能上线前写入）：这时提示开关/历史原因，
-  // 而不是让人以为筛选坏了。
-  const hasSource = reqEntries.some(e => e && (e.client_ip || e.user_agent));
-  $('reqCount').textContent = !reqEntries.length ? ''
-    : (filtered ? '命中 ' + list.length + ' / ' + reqEntries.length + ' 条' : reqEntries.length + ' 条') +
-      (hasSource ? '' : ' · 来源未记录');
-  $('reqCount').className = (filtered || !hasSource) ? 'note src-off' : 'note';
+/* ── 请求事件（参考版 13 列大屏）────────────────────────────────────
+   桌面 13 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
+   由 .event-tbl-wrap 内部左右滑动。 */
+function populateEventFilterOptions(list) {
+  const modelSel = $('eventFilterModel');
+  const acctSel = $('eventFilterAccount');
+  if (!modelSel || !acctSel) return;
+  const currModel = modelSel.value, currAcct = acctSel.value;
+  const models = new Set(), accts = new Set();
+  list.forEach(e => { if (e.model) models.add(e.model); if (e.account) accts.add(e.account); });
+  let mOpt = '<option value="">全部 (' + models.size + ')</option>';
+  models.forEach(m => mOpt += '<option value="' + esc(m) + '"' + (m === currModel ? ' selected' : '') + '>' + esc(m) + '</option>');
+  modelSel.innerHTML = mOpt;
+  let aOpt = '<option value="">全部 (' + accts.size + ')</option>';
+  accts.forEach(a => aOpt += '<option value="' + esc(a) + '"' + (a === currAcct ? ' selected' : '') + '>' + esc(a) + '</option>');
+  acctSel.innerHTML = aOpt;
 }
 
-/* 请求记录筛选控件。搜索框防抖 150ms：最多 1000 行重渲染，不必每键一次。
-   这段顶层绑定放在 requestLogText 之前，是为了让"纯函数切片"式前端测试
-   （slice requestLogText → fmtBytes）只拿到无副作用的格式化函数。 */
+function eventOK(e) {
+  if (!e) return false;
+  if (e.outcome) return e.outcome === 'success';
+  if (typeof e.ok === 'boolean') return e.ok;
+  return e.status >= 200 && e.status < 300;
+}
+
+function renderEventTable() {
+  const tb = $('eventTableBody');
+  if (!tb) return;
+  const modelFilter = ($('eventFilterModel') && $('eventFilterModel').value) || '';
+  const acctFilter = ($('eventFilterAccount') && $('eventFilterAccount').value) || '';
+  const statusFilter = ($('eventFilterStatus') && $('eventFilterStatus').value) || '';
+  const effortFilter = ($('eventFilterEffort') && $('eventFilterEffort').value) || '';
+  let filtered = rawEventsData.filter(e => {
+    if (modelFilter && e.model !== modelFilter) return false;
+    if (effortFilter && eventEffortOff(e) !== (effortFilter === 'off')) return false;
+    if (acctFilter && e.account !== acctFilter) return false;
+    if (statusFilter === 'success' && !eventOK(e)) return false;
+    if (statusFilter === '429' && e.status !== 429) return false;
+    if (statusFilter === 'error' && eventOK(e)) return false;
+    if (reqFilter.q && !reqMatch(e, { q: reqFilter.q, outcome: '' })) return false;
+    return true;
+  });
+  if ($('eventBadge')) $('eventBadge').textContent = '共 ' + filtered.length + ' 条事件';
+  eventRows = filtered;
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map((e, i) => {
+    const d = new Date(e.time);
+    const tStr = isNaN(d) ? '-' : String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+    const dStr = isNaN(d) ? '' : (d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate());
+    const acctRaw = e.account || '-';
+    const mName = e.model_eff || e.model || '-';
+    const realmTag = e.realm === 'global' ? '<span class="realm-tag">国际版</span>' : (e.realm ? '<span class="realm-tag">国内版</span>' : '');
+    const effort = e.reasoning_effort || '';
+    const hasEffortReq = 'reasoning_effort_requested' in e;
+    const effortReq = e.reasoning_effort_requested || '';
+    let resTag = '<span class="tag-badge tag-success">成功</span>';
+    if (!eventOK(e)) {
+      if (e.outcome === 'stream_error') resTag = '<span class="tag-badge tag-error">流错误</span>';
+      else if (e.outcome === 'interrupted') resTag = '<span class="tag-badge tag-error">中断</span>';
+      else if (e.status === 429) resTag = '<span class="tag-badge tag-warn">429 限流</span>';
+      else resTag = '<span class="tag-badge tag-error">' + (e.status || '错误') + ' 错误</span>';
+    }
+    const reqProto = (e.mode === 'stream' || (e.path && e.path.includes('responses'))) ? 'SSE' : 'POST';
+    const reqPath = (e.path || '/chat').replace(/^\/v1/, '');
+    const durSec = ((e.duration_ms || 0) / 1000).toFixed(1) + 's';
+    const ttfbSec = e.ttfb_ms ? '首字延迟 ' + ((e.ttfb_ms) / 1000).toFixed(1) + 's' : '-';
+    let tpsStr = '-';
+    if (e.completion_tokens > 0) {
+      const genMs = Math.max(100, (e.duration_ms || 0) - (e.ttfb_ms || 0));
+      tpsStr = ((e.completion_tokens / genMs) * 1000).toFixed(1) + ' t/s';
+    }
+    const totTok = formatEventNum(e.total_tokens || 0);
+    const pTok = formatEventNum(e.prompt_tokens || 0);
+    const cTok = formatEventNum(e.completion_tokens || 0);
+    const thinkTok = e.reasoning_tokens > 0 ? ('<span class="tok-think" title="思考 Token">🧠 ' + formatEventNum(e.reasoning_tokens) + '</span>') : '';
+    let creditTag = '';
+    if (e && e.credit_known) {
+      const cv = Number(e.credit);
+      if (Number.isFinite(cv)) creditTag = '<span class="tok-credit" title="实测积分">' + esc(trimFixed(cv.toFixed(2))) + ' 积分</span>';
+    }
+    const cHit = e.cache_hit_tokens || 0, cMiss = e.cache_miss_tokens || 0, cTot = cHit + cMiss;
+    const cRate = cTot > 0 ? ((cHit / cTot) * 100).toFixed(2) + '%' : '-';
+    const exec = e.executor_type || deriveEventExecutor(e.user_agent);
+    const ip = e.client_ip || '-';
+    const ua = e.user_agent || '-';
+    return '<tr data-ev="' + i + '"' + (e.context ? ' title="点击查看请求上下文"' : '') + '>' +
+      '<td class="time-cell"><div class="t-time">' + esc(tStr) + '</div><div class="t-date">' + esc(dStr) + '</div></td>' +
+      '<td><div class="acct-cell"><span class="acct-icon"></span><span title="' + esc(acctRaw) + '">' + esc(acctRaw) + '</span></div></td>' +
+      '<td class="model-cell"><div class="m-name">' + esc(mName) + realmTag + '</div></td>' +
+      '<td>' + eventEffortPill(effort, effortReq, hasEffortReq) + '</td>' +
+      '<td>' + resTag + '</td>' +
+      '<td><span class="req-tag">' + esc(reqProto) + '</span><div class="req-path-sub">' + esc(reqPath) + '</div></td>' +
+      '<td><div class="metric-main">' + esc(durSec) + '</div><div class="metric-sub">' + esc(ttfbSec) + '</div></td>' +
+      '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
+      '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
+      '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
+      '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
+      '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
+      '<td><div class="ua-cell" title="' + esc(ua) + '">' + esc(ua) + '</div></td>' +
+      '</tr>';
+  }).join('');
+}
+
+function eventEffortOffReq(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return s === 'off' || s === 'none' || s === 'disabled';
+}
+function eventEffortOff(e) { return eventEffortOffReq(e.reasoning_effort || e.reasoning_effort_requested); }
+function eventEffortPill(eff, req, hasReq) {
+  if (!hasReq) return '<span class="pill-effort">' + esc(eff || '-') + '</span>';
+  if (!eff && !req) return '<span class="pill-effort">-</span>';
+  if (!req) return '<span class="pill-effort" title="客户端未携带思考档位，这是网关补的默认档">-→' + esc(eff) + '</span>';
+  if (!eff && eventEffortOffReq(req)) return '<span class="pill-effort" title="客户端显式关闭思考（off）">' + esc(req) + '</span>';
+  if (!eff) return '<span class="pill-effort">' + esc(req) + '</span>';
+  if (req === eff) return '<span class="pill-effort">' + esc(eff) + '</span>';
+  return '<span class="pill-effort" title="左：客户端请求；右：网关实际发送">' + esc(req) + '→' + esc(eff) + '</span>';
+}
+
+function renderEventContext(ctx) {
+  if (!ctx) return '<div class="ev-ctx-empty">本次请求没有记录上下文</div>';
+  const textOf = c => typeof c === 'string' ? c : (c == null ? '' : JSON.stringify(c, null, 2));
+  const block = (role, text) => '<div class="ev-ctx-msg"><span class="ev-ctx-role">' + esc(role) + '</span><pre>' + esc(text) + '</pre></div>';
+  const parts = [];
+  if (ctx.system != null) parts.push(block('system', textOf(ctx.system)));
+  if (ctx.prompt != null) parts.push(block('prompt', textOf(ctx.prompt)));
+  (ctx.messages || []).forEach(m => parts.push(block((m && m.role) || '?', textOf(m && m.content))));
+  return '<div class="ev-ctx">' + parts.join('') + '</div>';
+}
+
+function formatEventNum(n) {
+  if (!n || n < 0) return '0';
+  if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(2) + 'K';
+  return String(n);
+}
+
+function deriveEventExecutor(ua) {
+  if (!ua) return 'WorkBuddyExecutor';
+  const l = ua.toLowerCase();
+  if (l.includes('antigravity')) return 'AntigravityExecutor';
+  if (l.includes('codex')) return 'CodexExecutor';
+  if (l.includes('claude')) return 'ClaudeCodeExecutor';
+  if (l.includes('cursor')) return 'CursorExecutor';
+  if (l.includes('continue')) return 'ContinueExecutor';
+  if (l.includes('openai') || l.includes('python')) return 'OpenAIClient';
+  return 'WorkBuddyExecutor';
+}
+
+/* 请求事件筛选控件。搜索框防抖 150ms，本地筛已载入行不重新请求。 */
 let reqQTimer = null;
 if ($('reqQ')) $('reqQ').oninput = () => {
   clearTimeout(reqQTimer);
-  reqQTimer = setTimeout(() => { reqFilter.q = $('reqQ').value.trim(); renderRequestTable(); }, 150);
+  reqQTimer = setTimeout(() => { reqFilter.q = $('reqQ').value.trim(); renderEventTable(); }, 150);
 };
-if ($('reqOutcome')) $('reqOutcome').onchange = () => {
-  reqFilter.outcome = $('reqOutcome').value;
-  renderRequestTable();
+if ($('eventFilterModel')) $('eventFilterModel').onchange = renderEventTable;
+if ($('eventFilterAccount')) $('eventFilterAccount').onchange = renderEventTable;
+if ($('eventFilterStatus')) $('eventFilterStatus').onchange = renderEventTable;
+if ($('eventFilterEffort')) $('eventFilterEffort').onchange = renderEventTable;
+if ($('eventFilterLimit')) $('eventFilterLimit').onchange = loadLogs;
+if ($('btnEventRefresh')) $('btnEventRefresh').onclick = loadLogs;
+if ($('btnEventClearFilters')) $('btnEventClearFilters').onclick = () => {
+  ['eventFilterModel', 'eventFilterAccount', 'eventFilterStatus', 'eventFilterEffort'].forEach(id => { if ($(id)) $(id).value = ''; });
+  if ($('reqQ')) $('reqQ').value = '';
+  reqFilter.q = '';
+  renderEventTable();
 };
-if ($('reqLimit')) $('reqLimit').onchange = loadLogs;
-if ($('btnReqReload')) $('btnReqReload').onclick = loadLogs;
+if ($('eventTableBody')) $('eventTableBody').onclick = ev => {
+  const tr = ev.target.closest('tr[data-ev]');
+  if (!tr) return;
+  const e = eventRows[Number(tr.dataset.ev)] || {};
+  $('evCtxHint').textContent = [e.time ? new Date(e.time).toLocaleString('zh-CN', { hour12: false }) : '', e.path, e.model].filter(Boolean).join(' · ');
+  $('evCtxBody').innerHTML = renderEventContext(e.context);
+  $('evCtxVeil').classList.add('on');
+};
+if ($('btnEvCtxClose')) $('btnEvCtxClose').onclick = () => $('evCtxVeil').classList.remove('on');
+if ($('evCtxVeil')) $('evCtxVeil').onclick = ev => { if (ev.target === $('evCtxVeil')) $('evCtxVeil').classList.remove('on'); };
 // 时间范围：默认「全部历史」——请求记录页的历史行为就是"取最近 N 条"，
 // 加一个默认收窄的区间会让打开页面时看到的条数凭空变少。
 if ($('reqRange')) trangeBind('reqRange', loadLogs, '0');

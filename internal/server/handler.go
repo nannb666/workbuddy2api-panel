@@ -869,6 +869,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		Model  string `json:"model"`
 	}
 	_ = json.Unmarshal(body, &peek)
+	// 请求上下文默认记录（后端写死，不设开关）：必须在任何 prompt 改写之前取客户端原文。
+	if tr := requestTraceFrom(r); tr != nil {
+		tr.context = archiveContext(body)
+	}
 
 	// 工具名名单：上游在没有 tools 的请求里会把工具调用吐成原生标记文本
 	// （见 upstream/dsml.go），修复层用它做严格判定。名单来自「本请求声明的 tools」
@@ -894,6 +898,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
 	st := newChatStat(time.Now(), body, peek.Stream)
+	st.effortReq = requestedReasoningEffort(body)
+	st.effort = st.effortReq
+	st.toolsDeclared = len(declaredTools)
 	if tr := requestTraceFrom(r); tr != nil {
 		tr.stat = st
 		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象，
@@ -973,6 +980,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
 	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
 	sessKey := session.ExtractKey(body)
+	st.convKey = sessKey
+	st.convSource = "session_key"
+	if strings.HasPrefix(sessKey, "d-") {
+		st.convSource = "derived"
+	}
 	stickyUID := ""
 	preserveSticky := false
 	if h.sessionRouter() != nil && sessKey != "" {
@@ -1329,6 +1341,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		st.uid = acct.UID
 		// 同步昵称：请求流水行只写 uid8 时无法直观看是哪一号，昵称随本次选号带入日志行。
 		st.nick = acct.Nickname
+		st.realm = acct.Realm()
 		if crossRealm && h.cfg.Upstream != nil && acct.Realm() != realm {
 			// 跨域回退命中：按实际服务域取积分倍率，用量/账本记的是真实域口径，
 			// 而不是请求前缀声明的域。
@@ -1710,6 +1723,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if toks, hasUsage := stats.Tokens(); hasUsage {
 				st.toks = toks
 			}
+			if think, ok := stats.Thinking(); ok {
+				st.think = think
+			}
+			st.finishReason = stats.FinishReason()
+			if stats.SawToolCalls() {
+				st.toolCalls = 1
+			}
 			rc.Close()
 			return
 		}
@@ -1748,6 +1768,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		st.status = http.StatusOK
 		st.outcome = reqlog.OutcomeSuccess
 		st.toks = completionTokens(resp)
+		st.finishReason = responseFinishReason(resp)
+		if think, ok := thinkingTokensFromUsage(resp); ok {
+			st.think = think
+		}
+		st.toolCalls = toolCallCount(resp)
 		// 非流式同理：聚合成功（无 error 帧、非空流）才算这一跳成功，事后才记成功/绑粘性。
 		h.cfg.Pool.NoteSuccess(acct.UID)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)

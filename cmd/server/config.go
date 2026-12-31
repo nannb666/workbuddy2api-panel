@@ -82,7 +82,8 @@ type Config struct {
 		// 关掉。关闭后 Event.ClientIP/UserAgent 保持为空，归档里不出现该字段。
 		// 热生效（经 livecfg 快照），无需重启。
 		RequestClientInfo bool `json:"request_client_info"`
-		// RequestArchiveContext 是否把会话上下文记入请求事件日志（缺省 false）。
+		// RequestArchiveContext 是否把会话上下文记入请求事件日志。
+		// 已按用户要求写死开启（后端不设开关），该字段仅为兼容旧配置保留。
 		RequestArchiveContext bool `json:"request_archive_context"`
 	} `json:"logging"`
 
@@ -654,9 +655,9 @@ func (c *Config) normalize() error {
 	if c.Logging.RequestArchiveMaxMB <= 0 {
 		c.Logging.RequestArchiveMaxMB = 100
 	}
-	// 日志来源记录写死开启、会话上下文写死关闭（配置页已去掉这两个开关）。
+	// 日志来源记录、会话上下文都写死开启（配置页已去掉这两个开关）。
 	c.Logging.RequestClientInfo = true
-	c.Logging.RequestArchiveContext = false
+	c.Logging.RequestArchiveContext = true
 	// 入站读取上限（issue #100）：空值回落默认 300s；"0" 合法（不限制）；
 	// 负值无语义，fail fast（静默钳 0 会把保护悄悄关掉）。
 	if c.Server.ReadTimeout == "" {

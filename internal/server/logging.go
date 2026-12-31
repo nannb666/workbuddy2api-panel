@@ -27,6 +27,9 @@ import (
 // 否则一条请求就能把归档行撑大。截断只影响展示，不影响请求处理。
 const maxUserAgentLen = 200
 
+// maxConversationKeyLen 归档里保留的会话键字节上限。
+const maxConversationKeyLen = 128
+
 // chatSeq 进程级请求序号。
 var chatSeq atomic.Int64
 
@@ -49,17 +52,30 @@ type chatStat struct {
 	mode             string // "stream" | "sync"
 	uid              string // 完整 uid，展示时只取前 8 位
 	nick             string // 账号昵称（随选号同步），流水行经 logfmt.Label 拼成 "昵称(uid8)"
+	realm            string // 实际服务账号所在域（cn / global）
 	ttfb             time.Duration
 	toks             int // <0 表示 usage 缺失 → 显示 "-"
+	think            int // 思考 token（completion_tokens 的一部分）；<0 表示上游未给
 	status           int
 	requestID        string
 	outcome          string
+	finishReason     string
 	attempts         int
 	credit           float64
 	hasCredit        bool
 	promptTokens     int64
 	completionTokens int64
 	totalTokens      int64
+	// toolsDeclared / toolCalls 本轮工具面观测量：声明数与实际拿到调用数。
+	toolsDeclared int
+	toolCalls     int
+	// effort / effortReq：生效思考档位与客户端原始请求档位（空 = 客户端没带）。
+	effort    string
+	effortReq string
+	modelEff  string
+	// convKey / convSource：对话级归集结账键与来源。
+	convKey    string
+	convSource string
 	// 缓存命中观测（usage.prompt_cache_hit_tokens / miss）：上游给到才有效。
 	// 供 usage 桶命中率维度与 reqlog 逐次记录；缺失时 hasCache=false 不参与统计。
 	cacheHit  int64
@@ -80,7 +96,7 @@ func newChatStat(now time.Time, body []byte, stream bool) *chatStat {
 	if stream {
 		mode = "stream"
 	}
-	return &chatStat{start: now, model: parseModelFromBody(body), mode: mode, toks: -1}
+	return &chatStat{start: now, model: parseModelFromBody(body), mode: mode, toks: -1, think: -1}
 }
 
 // newChatStatModel 以已知模型名构造统计对象（图片/嵌入等非 chat body 入口）。
@@ -89,7 +105,7 @@ func newChatStatModel(now time.Time, model string, stream bool) *chatStat {
 	if stream {
 		mode = "stream"
 	}
-	return &chatStat{start: now, model: model, mode: mode, toks: -1}
+	return &chatStat{start: now, model: model, mode: mode, toks: -1, think: -1}
 }
 
 // done 幂等落一行表格日志。
@@ -126,6 +142,13 @@ type chatStatsReader struct {
 	cacheHit     int
 	cacheMiss    int
 	hasCacheMiss bool
+	// 思考 token：上游两个字段都出现过（completion_thinking_tokens /
+	// completion_tokens_details.reasoning_tokens），取到哪个用哪个。
+	thinkTokens int
+	hasThink    bool
+	// issue #44 观测：本流是否出现过非空 delta.tool_calls、最后一个 finish_reason。
+	sawToolCalls bool
+	finishReason string
 	pend         []byte // 已读未返回的行缓存
 }
 
@@ -173,24 +196,42 @@ func (s *chatStatsReader) parseSSELine(line string) {
 		s.ttfb = time.Since(s.start)
 	}
 	var chunk struct {
-		Error json.RawMessage `json:"error"`
+		Error   json.RawMessage `json:"error"`
+		Choices []struct {
+			Delta struct {
+				ToolCalls []json.RawMessage `json:"tool_calls"`
+			} `json:"delta"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
 		Usage *struct {
-			PromptTokens         *int     `json:"prompt_tokens"`
-			CompletionTokens     *int     `json:"completion_tokens"`
-			TotalTokens          *int     `json:"total_tokens"`
-			Credit               *float64 `json:"credit"`
-			PromptCacheHitTokens *int     `json:"prompt_cache_hit_tokens"`
-			PromptCacheMissTok   *int     `json:"prompt_cache_miss_tokens"`
+			PromptTokens             *int     `json:"prompt_tokens"`
+			CompletionTokens         *int     `json:"completion_tokens"`
+			TotalTokens              *int     `json:"total_tokens"`
+			Credit                   *float64 `json:"credit"`
+			PromptCacheHitTokens     *int     `json:"prompt_cache_hit_tokens"`
+			PromptCacheMissTok       *int     `json:"prompt_cache_miss_tokens"`
+			CompletionThinkingTokens *int     `json:"completion_thinking_tokens"`
+			CompletionTokensDetails  *struct {
+				ReasoningTokens *int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal([]byte(payload), &chunk) != nil || chunk.Usage == nil {
-		if json.Unmarshal([]byte(payload), &chunk) == nil && len(chunk.Error) > 0 {
-			s.errorFrame = true
-		}
+	if json.Unmarshal([]byte(payload), &chunk) != nil {
 		return
 	}
 	if len(chunk.Error) > 0 {
 		s.errorFrame = true
+	}
+	for _, c := range chunk.Choices {
+		if len(c.Delta.ToolCalls) > 0 {
+			s.sawToolCalls = true
+		}
+		if c.FinishReason != "" {
+			s.finishReason = c.FinishReason
+		}
+	}
+	if chunk.Usage == nil {
+		return
 	}
 	if chunk.Usage.PromptTokens != nil {
 		s.hasPromptTokens = true
@@ -215,6 +256,13 @@ func (s *chatStatsReader) parseSSELine(line string) {
 	if chunk.Usage.PromptCacheMissTok != nil {
 		s.hasCacheMiss = true
 		s.cacheMiss = *chunk.Usage.PromptCacheMissTok
+	}
+	if v := chunk.Usage.CompletionThinkingTokens; v != nil {
+		s.hasThink = true
+		s.thinkTokens = *v
+	} else if d := chunk.Usage.CompletionTokensDetails; d != nil && d.ReasoningTokens != nil {
+		s.hasThink = true
+		s.thinkTokens = *d.ReasoningTokens
 	}
 }
 
@@ -244,6 +292,15 @@ func (s *chatStatsReader) CacheTokens() (hit, miss int64, ok bool) {
 
 // SawErrorFrame 报告流中是否透传过 SSE error 帧。
 func (s *chatStatsReader) SawErrorFrame() bool { return s.errorFrame }
+
+// Thinking 返回流式 usage 里的思考 token 数；上游没给时 ok=false。
+func (s *chatStatsReader) Thinking() (int, bool) { return s.thinkTokens, s.hasThink }
+
+// SawToolCalls 报告流里是否出现过非空 delta.tool_calls。
+func (s *chatStatsReader) SawToolCalls() bool { return s.sawToolCalls }
+
+// FinishReason 返回流里最后一个非空 finish_reason。
+func (s *chatStatsReader) FinishReason() string { return s.finishReason }
 
 // Read 返回原始数据，同时解析统计 TTFB/token。
 func (s *chatStatsReader) Read(p []byte) (int, error) {
@@ -367,6 +424,86 @@ func completionTokens(resp map[string]any) int {
 	return int(v)
 }
 
+// responseFinishReason 从非流式聚合响应取第一个 choice 的 finish_reason。
+func responseFinishReason(resp map[string]any) string {
+	choices, _ := resp["choices"].([]any)
+	if len(choices) == 0 {
+		return ""
+	}
+	ch, _ := choices[0].(map[string]any)
+	s, _ := ch["finish_reason"].(string)
+	return s
+}
+
+// usageInt 从 JSON 数值读 int（int/float64/json.Number 三种形态都接受）。
+func usageInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case float32:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
+}
+
+// thinkingTokensFromUsage 从非流式 usage 里取思考 token：顶层
+// completion_thinking_tokens 优先，其次 completion_tokens_details.reasoning_tokens。
+func thinkingTokensFromUsage(resp map[string]any) (int, bool) {
+	u, ok := resp["usage"].(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	if v, ok := usageInt(u["completion_thinking_tokens"]); ok {
+		return v, true
+	}
+	if d, ok := u["completion_tokens_details"].(map[string]any); ok {
+		if v, ok := usageInt(d["reasoning_tokens"]); ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// toolCallCount 非流式响应里的工具调用个数（只计数，不解析参数）。
+func toolCallCount(resp map[string]any) int {
+	choices, _ := resp["choices"].([]any)
+	if len(choices) == 0 {
+		return 0
+	}
+	ch, _ := choices[0].(map[string]any)
+	msg, _ := ch["message"].(map[string]any)
+	if tcs, ok := msg["tool_calls"].([]any); ok {
+		return len(tcs)
+	}
+	if tcs, ok := msg["tool_calls"].([]map[string]any); ok {
+		return len(tcs)
+	}
+	return 0
+}
+
+// requestedReasoningEffort 从客户端原始请求体读 reasoning_effort / reasoningEffort。
+// 在网关改写（补默认档）之前取，空串表示客户端没发。
+func requestedReasoningEffort(body []byte) string {
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	for _, k := range []string{"reasoning_effort", "reasoningEffort"} {
+		if s, ok := obj[k].(string); ok {
+			return strings.TrimSpace(strings.ToLower(s))
+		}
+	}
+	return ""
+}
+
 // uidPrefix 只显示 uid 前 8 位；空 uid 显示 "-"。
 //
 // 实现委托 logfmt.UID8，避免 "截 8 位" 的规则在 server 与 logfmt 两处各写一份而走样。
@@ -476,10 +613,18 @@ func (t *requestTrace) event(status int) reqlog.Event {
 	}
 	if t.stat != nil {
 		s := t.stat
+		if s.status != 0 {
+			e.Status = s.status
+		}
 		e.Account = logfmt.Label(s.uid, s.nick)
 		// chat 路径以 stat 的模型为准（覆盖 trace.model）。
 		e.Model = s.model
+		e.ModelEff = s.modelEff
+		e.Realm = s.realm
+		e.ConversationKey = logfmt.Truncate(s.convKey, maxConversationKeyLen)
+		e.ConversationSource = s.convSource
 		e.Outcome = s.outcome
+		e.FinishReason = s.finishReason
 		e.TTFBMs = s.ttfb.Milliseconds()
 		e.Attempts = s.attempts
 		e.PromptTokens = s.promptTokens
@@ -489,18 +634,56 @@ func (t *requestTrace) event(status int) reqlog.Event {
 		e.HasCredit = s.hasCredit
 		e.CacheHitTokens = s.cacheHit
 		e.CacheMissTokens = s.cacheMiss
+		e.Mode = s.mode
+		e.ReasoningEffort = s.effort
+		e.ReasoningEffortRequested = s.effortReq
+		if s.think >= 0 {
+			e.ReasoningTokens = int64(s.think)
+		}
+		e.ToolsDeclared = s.toolsDeclared
+		e.ToolCalls = s.toolCalls
 	}
 	e.ClientIP = t.clientIP
 	e.UserAgent = t.userAgent
+	e.Context = t.context
+	e.ExecutorType = deriveExecutorType(t.userAgent)
 	if e.Outcome == "" {
-		if status >= 200 && status < 300 {
+		if e.Status >= 200 && e.Status < 300 {
 			e.Outcome = reqlog.OutcomeSuccess
 		} else {
 			e.Outcome = reqlog.OutcomeHTTPError
 		}
 	}
-	e.OK = status >= 200 && status < 300 && e.Outcome == reqlog.OutcomeSuccess
+	e.OK = e.Status >= 200 && e.Status < 300 && e.Outcome == reqlog.OutcomeSuccess
 	return e
+}
+
+func deriveExecutorType(ua string) string {
+	lower := strings.ToLower(ua)
+	switch {
+	case strings.Contains(lower, "antigravity"):
+		return "AntigravityExecutor"
+	case strings.Contains(lower, "codex"):
+		return "CodexExecutor"
+	case strings.Contains(lower, "claude"):
+		return "ClaudeCodeExecutor"
+	case strings.Contains(lower, "cursor"):
+		return "CursorExecutor"
+	case strings.Contains(lower, "continue"):
+		return "ContinueExecutor"
+	case strings.Contains(lower, "asyncopenai") || strings.Contains(lower, "openai") || strings.Contains(lower, "python"):
+		return "OpenAIClient"
+	case strings.Contains(lower, "curl") || strings.Contains(lower, "http"):
+		return "HTTPClient"
+	default:
+		if ua != "" {
+			parts := strings.Split(ua, "/")
+			if len(parts) > 0 && len(parts[0]) <= 20 {
+				return parts[0] + "Executor"
+			}
+		}
+		return "WorkBuddyExecutor"
+	}
 }
 
 // responseObserver 捕获 handler 实际写出的 HTTP 状态，同时保留 Flusher/Unwrap，

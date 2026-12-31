@@ -8,9 +8,11 @@ package reqlog
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,30 +62,47 @@ type Config struct {
 // ClientIP / UserAgent 是**调用来源**：面板「运行日志」用它回答"这条请求是谁打进来的"。
 // 二者由 server 侧按 logging.request_client_info 开关决定是否填充（关掉即保持空串，
 // 归档里不会出现来源字段）——来源信息比 token 计数敏感，运营可自行决定是否落盘。
-// 仍然不写提示词、响应正文、Authorization 或其它凭证。
+// Context 是会话上下文（system + messages / prompt），由 server 写死默认记录。
+// 仍然不写响应正文、Authorization 或其它凭证。
 type Event struct {
-	Time             time.Time `json:"time"`
-	RequestID        string    `json:"request_id"`
-	Path             string    `json:"path"`
-	Account          string    `json:"account,omitempty"`
-	Model            string    `json:"model,omitempty"`
-	Status           int       `json:"status"`
-	OK               bool      `json:"ok"`
-	Outcome          string    `json:"outcome"`
-	DurationMs       int64     `json:"duration_ms"`
-	TTFBMs           int64     `json:"ttfb_ms,omitempty"`
-	Attempts         int       `json:"attempts,omitempty"`
-	PromptTokens     int64     `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64     `json:"completion_tokens,omitempty"`
-	TotalTokens      int64     `json:"total_tokens,omitempty"`
-	Credit           float64   `json:"credit,omitempty"`
-	HasCredit        bool      `json:"credit_known"`
+	Time               time.Time `json:"time"`
+	RequestID          string    `json:"request_id"`
+	Path               string    `json:"path"`
+	Account            string    `json:"account,omitempty"`
+	Model              string    `json:"model,omitempty"`
+	ModelEff           string    `json:"model_eff,omitempty"`
+	Realm              string    `json:"realm,omitempty"`
+	ConversationKey    string    `json:"conversation_key,omitempty"`
+	ConversationSource string    `json:"conversation_source,omitempty"`
+	Status             int       `json:"status"`
+	OK                 bool      `json:"ok"`
+	Outcome            string    `json:"outcome"`
+	FinishReason       string    `json:"finish_reason,omitempty"`
+	DurationMs         int64     `json:"duration_ms"`
+	TTFBMs             int64     `json:"ttfb_ms,omitempty"`
+	Attempts           int       `json:"attempts,omitempty"`
+	PromptTokens       int64     `json:"prompt_tokens,omitempty"`
+	CompletionTokens   int64     `json:"completion_tokens,omitempty"`
+	TotalTokens        int64     `json:"total_tokens,omitempty"`
+	Credit             float64   `json:"credit,omitempty"`
+	HasCredit          bool      `json:"credit_known"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
 	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`
 	CacheMissTokens int64  `json:"cache_miss_tokens,omitempty"`
 	ClientIP        string `json:"client_ip,omitempty"`
 	UserAgent       string `json:"user_agent,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// ReasoningEffortRequested 客户端原始请求的思考档位。**刻意不带 omitempty**：
+	// 新行恒有该键（空串=客户端没发），与没有该键的旧归档行区分。
+	ReasoningEffortRequested string `json:"reasoning_effort_requested"`
+	ReasoningTokens          int64  `json:"reasoning_tokens,omitempty"`
+	ExecutorType             string `json:"executor_type,omitempty"`
+	ToolsDeclared            int    `json:"tools_declared,omitempty"`
+	ToolCalls                int    `json:"tool_calls,omitempty"`
+	// Context 本轮请求的会话上下文（system + messages / prompt），服务端写死记录。
+	Context json.RawMessage `json:"context,omitempty"`
 }
 
 // Filter 用于从归档中筛选最近记录。字符串字段一律「包含」匹配（大小写不敏感），
@@ -573,7 +592,7 @@ func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
 		if entry.IsDir() || !strings.HasPrefix(name, "requests-") || !strings.HasSuffix(name, ".jsonl") {
 			continue
 		}
-		rows, err := readFile(filepath.Join(w.cfg.Dir, name), filter)
+		rows, _, err := readFile(filepath.Join(w.cfg.Dir, name), filter)
 		if err != nil {
 			return out, err
 		}
@@ -587,23 +606,72 @@ func (w *archiveWriter) read(limit int, filter Filter) ([]Event, error) {
 	return out, nil
 }
 
-func readFile(path string, filter Filter) ([]Event, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	var out []Event
-	for scanner.Scan() {
-		var e Event
-		if json.Unmarshal(scanner.Bytes(), &e) != nil || !filter.match(e) {
+// eventLineMaxBytes 单条事件行的读取上限。启用请求上下文后，一行可能带上
+// system+messages 原文（带图时可达 MB 级）；超限只丢该行，不能让整页日志 500。
+var eventLineMaxBytes = 16 << 20
+
+// nextLine 从 r 切出下一行（不含行尾）。某行过长不影响继续读后续行：
+// 超限内容丢弃并返回 tooLong=true，调用方跳过后继续。
+func nextLine(r *bufio.Reader, max int) (line []byte, tooLong bool, err error) {
+	var buf []byte
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		if !tooLong {
+			if len(buf)+len(chunk) > max {
+				tooLong = true
+				buf = nil
+			} else {
+				buf = append(buf, chunk...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
 			continue
 		}
-		out = append(out, e)
+		if rerr != nil {
+			if rerr == io.EOF {
+				if tooLong {
+					return nil, true, io.EOF
+				}
+				if len(buf) == 0 {
+					return nil, false, io.EOF
+				}
+				return bytes.TrimRight(buf, "\r\n"), false, io.EOF
+			}
+			return nil, tooLong, rerr
+		}
+		if tooLong {
+			return nil, true, nil
+		}
+		return bytes.TrimRight(buf, "\r\n"), false, nil
 	}
-	return out, scanner.Err()
+}
+
+func readFile(path string, filter Filter) ([]Event, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64<<10)
+	var out []Event
+	skipped := 0
+	for {
+		line, tooLong, err := nextLine(r, eventLineMaxBytes)
+		if tooLong {
+			skipped++
+		} else if len(line) > 0 {
+			var e Event
+			if json.Unmarshal(line, &e) == nil && filter.match(e) {
+				out = append(out, e)
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return out, skipped, nil
+			}
+			return out, skipped, err
+		}
+	}
 }
 
 func (f Filter) match(e Event) bool {
@@ -613,7 +681,7 @@ func (f Filter) match(e Event) bool {
 	if !containsFold(e.Account, f.Account) {
 		return false
 	}
-	if !containsFold(e.Model, f.Model) {
+	if !containsFold(e.Model, f.Model) && !containsFold(e.ModelEff, f.Model) {
 		return false
 	}
 	if !containsFold(e.ClientIP, f.ClientIP) {

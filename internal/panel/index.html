@@ -611,6 +611,59 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .acc.req .muted { color: var(--ink-3); }
   .src-off { color: var(--warn); }
 
+  /* ── 请求事件日志大屏（参考版超宽表；窄屏由 event-tbl-wrap 横向滑动）── */
+  .stats.auto { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .box > .stats { border: 0; border-radius: 0; box-shadow: none; margin-bottom: 0; border-bottom: 1px solid var(--line-soft); }
+  .box > .stats .stat { border-bottom: 0; }
+  .events-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 15px 18px 12px; }
+  .events-title-wrap h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14.5px; font-weight: 650; }
+  .events-title-wrap .subtext { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+  .events-badge { background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 11.5px; font-weight: 550; color: var(--ink-2); }
+  .events-filter-bar { display: flex !important; flex-direction: row !important; align-items: center !important; gap: 10px !important; padding: 10px 18px !important; border-bottom: 1px solid var(--line-soft) !important; flex-wrap: wrap !important; background: var(--surface-2); }
+  .ev-search { width: 230px !important; min-width: 170px; flex: 0 1 250px; height: 28px; padding: 0 10px; font-size: 12.5px; border-radius: 6px; }
+  .events-filter-group { display: inline-flex !important; align-items: center !important; gap: 6px !important; font-size: 12.5px; color: var(--ink-2); width: auto !important; margin: 0 !important; }
+  .events-filter-group label { font-weight: 500; font-size: 12px; color: var(--ink-3); margin: 0; white-space: nowrap; }
+  .events-filter-group select { width: auto !important; min-width: 116px !important; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 12.5px; outline: none; }
+  .event-tbl-wrap { width: 100%; max-height: 70vh; overflow: auto; -webkit-overflow-scrolling: touch; }
+  .event-table { width: 100%; min-width: 1480px; border-collapse: collapse; font-size: 12px; text-align: left; }
+  .event-table th { padding: 10px 14px; font-weight: 600; color: var(--ink-3); border-bottom: 1px solid var(--line); font-size: 11.5px; white-space: nowrap; background: var(--surface-2); position: sticky; top: 0; z-index: 1; }
+  .event-table td { padding: 11px 14px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; white-space: nowrap; }
+  .event-table tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 85%, var(--accent-soft)); }
+  .time-cell .t-time { font-weight: 600; color: var(--ink); font-size: 12.5px; font-family: var(--mono); line-height: 1.2; }
+  .time-cell .t-date { font-size: 11px; color: var(--ink-3); margin-top: 2px; font-family: var(--mono); }
+  .acct-cell { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
+  .acct-icon { width: 14px; height: 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--warn)); display: inline-block; flex-shrink: 0; }
+  .model-cell .m-name { font-weight: 600; color: var(--ink); font-size: 12.5px; font-family: var(--mono); }
+  .tag-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; text-align: center; }
+  .tag-success { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 25%, transparent); }
+  .tag-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
+  .tag-error { background: var(--bad-soft); color: var(--bad); border: 1px solid color-mix(in srgb, var(--bad) 25%, transparent); }
+  .pill-effort { background: var(--surface-2); border: 1px solid var(--line); padding: 2px 7px; border-radius: 6px; font-size: 11.5px; color: var(--ink-2); font-weight: 500; font-family: var(--mono); }
+  .req-tag { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; font-size: 11.5px; color: var(--accent); font-family: var(--mono); }
+  .req-path-sub { font-size: 10.5px; color: var(--ink-3); margin-top: 2px; font-family: var(--mono); }
+  .metric-main { font-weight: 600; color: var(--ink); font-size: 12.5px; font-family: var(--mono); }
+  .metric-sub { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+  .token-cell .tok-total { font-weight: 600; color: var(--ink); font-size: 12.5px; display: flex; align-items: center; gap: 6px; font-family: var(--mono); }
+  .tok-credit { font-size: 10.5px; font-weight: 600; color: var(--warn); background: var(--warn-soft); padding: 1px 6px; border-radius: 999px; }
+  .token-breakdown { display: flex; flex-direction: column; gap: 2px; font-size: 11px; margin-top: 3px; font-family: var(--mono); }
+  .token-breakdown-row { display: flex; gap: 8px; }
+  .tok-in { color: var(--accent); font-weight: 500; }
+  .tok-out { color: var(--ok); font-weight: 500; }
+  .tok-think { color: var(--warn); font-weight: 500; }
+  .cache-cell .cache-rate { font-weight: 600; color: var(--ink); font-size: 12.5px; font-family: var(--mono); }
+  .cache-breakdown { display: flex; flex-direction: column; gap: 2px; font-size: 11px; margin-top: 3px; }
+  .cache-hit { color: var(--warn); font-weight: 500; }
+  .cache-miss { color: var(--ink-3); }
+  .executor-name { font-weight: 600; color: var(--ink); font-size: 12px; }
+  .ip-mono { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+  .ua-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ink-3); cursor: help; }
+  #eventTableBody tr[data-ev] { cursor: pointer; }
+  .ev-ctx { padding: 2px 0; display: flex; flex-direction: column; gap: 10px; }
+  .ev-ctx-msg { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: start; }
+  .ev-ctx-role { font-size: 11px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; padding-top: 3px; }
+  .ev-ctx-msg pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--ink); }
+  .ev-ctx-empty { padding: 10px 12px; font-size: 12px; color: var(--ink-3); }
+
   /* 用量统计条已改用 .kpis（见「用量视图」段），此处不再保留 .stats.compact 变体。 */
 
   /* 到期提醒卡片（首页）：每账号一行，色点=危险度，正文数字用 mono 对齐。 */
@@ -1386,40 +1439,82 @@ socks5://user:pass@host:port"></textarea></label>
 
     <!-- 日志 -->
     <section class="view" id="view-logs" hidden>
-      <div class="box">
-        <header>
-          <h3>请求记录 <span class="hint">调用来源：IP 取 X-Forwarded-For 首段，无代理头时回落 TCP 对端</span></h3>
+      <div class="box" id="eventBox">
+        <header class="events-header">
+          <div class="events-title-wrap">
+            <h3>请求事件 <span class="events-badge" id="eventBadge">共 0 条事件</span></h3>
+            <div class="subtext">调用来源 IP 取 X-Forwarded-For 首段；点击行可查看请求上下文。</div>
+          </div>
           <span class="grow"></span>
-          <span class="note" id="reqSummary">—</span>
           <span class="note" id="reqNote">—</span>
         </header>
-        <div class="fbar" id="reqFilter">
-          <input id="reqQ" type="search" placeholder="搜索 IP / UA / 模型 / 账号 / 请求 ID" aria-label="搜索请求记录">
-          <select id="reqOutcome" aria-label="按结果筛选">
-            <option value="">全部结果</option>
-            <option value="success">成功</option>
-            <option value="http_error">HTTP 错误</option>
-            <option value="stream_error">流错误</option>
-            <option value="interrupted">中断</option>
-          </select>
+        <div class="stats auto" id="reqStats"></div>
+        <div class="events-filter-bar">
+          <input id="reqQ" class="xs ev-search" type="search" placeholder="搜索 IP / UA / 模型 / 账号 / 请求 ID" aria-label="搜索请求事件">
+          <div class="events-filter-group">
+            <label for="eventFilterModel">模型</label>
+            <select id="eventFilterModel"><option value="">全部</option></select>
+          </div>
+          <div class="events-filter-group">
+            <label for="eventFilterAccount">来源</label>
+            <select id="eventFilterAccount"><option value="">全部</option></select>
+          </div>
+          <div class="events-filter-group">
+            <label for="eventFilterStatus">状态</label>
+            <select id="eventFilterStatus">
+              <option value="">全部</option>
+              <option value="success">成功</option>
+              <option value="429">429 限流</option>
+              <option value="error">错误</option>
+            </select>
+          </div>
+          <div class="events-filter-group">
+            <label for="eventFilterEffort">推理</label>
+            <select id="eventFilterEffort">
+              <option value="">全部</option>
+              <option value="off">关闭思考</option>
+              <option value="on">开启思考</option>
+            </select>
+          </div>
           <span class="trange" id="reqRange"></span>
-          <select id="reqLimit" aria-label="读取条数">
-            <option value="100" selected>最近 100 条</option>
-            <option value="300">最近 300 条</option>
-            <option value="1000">最近 1000 条</option>
-          </select>
+          <button class="xs ghost" id="btnEventClearFilters" type="button">清除筛选</button>
           <span class="grow"></span>
-          <span class="note" id="reqCount">—</span>
-          <button class="xs" id="btnReqReload">重新读取</button>
+          <div class="events-filter-group">
+            <label for="eventFilterLimit">展示</label>
+            <select id="eventFilterLimit">
+              <option value="20">最近 20 条</option>
+              <option value="30">最近 30 条</option>
+              <option value="50">最近 50 条</option>
+              <option value="100" selected>最近 100 条</option>
+              <option value="300">最近 300 条</option>
+              <option value="500">最近 500 条</option>
+              <option value="1000">最近 1000 条</option>
+            </select>
+          </div>
+          <button class="xs primary" id="btnEventRefresh" type="button">刷新</button>
         </div>
-        <div class="tbl-wrap req-wrap">
-          <table class="acc req">
-            <thead><tr>
-              <th>时间</th><th>结果</th><th>模型</th><th>账号</th>
-              <th>来源 IP</th><th>User-Agent</th>
-              <th class="num">耗时</th><th class="num">Token</th><th class="num">积分</th><th>请求 ID</th>
-            </tr></thead>
-            <tbody id="reqBody"></tbody>
+        <div class="event-tbl-wrap">
+          <table class="event-table">
+            <thead>
+              <tr>
+                <th style="min-width:90px">时间</th>
+                <th style="min-width:180px">来源</th>
+                <th style="min-width:180px">模型</th>
+                <th style="min-width:75px">推理强度</th>
+                <th style="min-width:75px">结果</th>
+                <th style="min-width:90px">请求</th>
+                <th style="min-width:100px">延时</th>
+                <th style="min-width:85px">生成速度</th>
+                <th style="min-width:125px">Token</th>
+                <th style="min-width:115px">缓存</th>
+                <th style="min-width:140px">执行器</th>
+                <th style="min-width:110px">客户端 IP</th>
+                <th style="min-width:180px">用户代理</th>
+              </tr>
+            </thead>
+            <tbody id="eventTableBody">
+              <tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3)">加载中...</td></tr>
+            </tbody>
           </table>
         </div>
       </div>
@@ -1650,6 +1745,21 @@ socks5://user:pass@host:port"></textarea></label>
 
 <!-- 账号出口自定义菜单（JS 按按钮位置 fixed 定位） -->
 <div class="px-menu" id="proxyMenu" hidden></div>
+
+<!-- 请求上下文：从请求事件日志点行打开。内容可能很长，交给 .dlg .body 滚动。 -->
+<div class="veil" id="evCtxVeil">
+  <div class="dlg" style="width:880px">
+    <header>
+      <h3>请求上下文</h3>
+      <div class="hint" id="evCtxHint"></div>
+    </header>
+    <div class="body" id="evCtxBody"></div>
+    <footer>
+      <span class="grow"></span>
+      <button id="btnEvCtxClose">关闭</button>
+    </footer>
+  </div>
+</div>
 
 <div id="toasts"></div>
 

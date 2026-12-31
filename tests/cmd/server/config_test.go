@@ -74,8 +74,8 @@ func TestLoggingDefaults(t *testing.T) {
 	if !off.Logging.RequestClientInfo {
 		t.Fatalf("request_client_info 写死开启，显式 false 不应生效: %+v", off.Logging)
 	}
-	if off.Logging.RequestArchiveContext {
-		t.Fatalf("request_archive_context 写死关闭，显式 true 不应生效: %+v", off.Logging)
+	if !off.Logging.RequestArchiveContext {
+		t.Fatalf("request_archive_context 写死开启，显式 true 应保持生效: %+v", off.Logging)
 	}
 	fallback, err := ParseConfig([]byte(`{"logging":{"request_retention_days":0,"request_archive_max_mb":0}}`))
 	if err != nil {

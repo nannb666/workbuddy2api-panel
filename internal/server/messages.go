@@ -254,6 +254,9 @@ func (h *Handler) messages(w http.ResponseWriter, r *http.Request) {
 		h.writeBodyError(w, berr, true)
 		return
 	}
+	if tr := requestTraceFrom(r); tr != nil {
+		tr.context = archiveContext(raw)
+	}
 	var req messagesRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeMessagesError(w, http.StatusBadRequest, "invalid_request_error", "request body must be a JSON object")
