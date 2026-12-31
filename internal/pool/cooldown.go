@@ -1,6 +1,6 @@
-// 冷却与熔断：Cooldown（固定时长账号级冷却）、CooldownSoftRate（账号级软冷却，对齐
-// 上游重置时间或有界退避）、CooldownSoftForModel（模型级软冷却，对齐重置墙钟）、
-// BlockModelBackoff/Clear（11102 负缓存）、软冷却封顶、熔断失败累计、签到解冻。
+// 冷却与熔断：Cooldown（固定时长账号级冷却）、CooldownSoftRate（账号级限流，只对齐
+// 上游重置时间）、CooldownSoftForModel（模型级限流，只对齐上游重置墙钟）、
+// BlockModelBackoff/Clear（11102 负缓存）、熔断失败累计、签到解冻。
 package pool
 
 import (
@@ -227,79 +227,27 @@ func (p *Pool) Cooldown(uid string, kind CoolKind, d time.Duration, reason strin
 	}
 }
 
-// CooldownSoftForModel 429 的**模型级**软冷却入口（issue #31）：把该模型的冷却截止
-// 精确对齐到上游重置墙钟（不做指数堆加、不做 softStreak 计数）。
-//
-//   - resetAt 非零（带解析时间）→ modelCooldowns[model].Until = min(resetAt,
-//     now+softRateMax)，ResetAt 记录上游原始墙钟（台账 ResetAt）。不写 until
-//     （全账号级冷却不受模型级限流污染），切模型即可用（模型豁免）。
-//   - resetAt 零值（无时间文案）→ 有界退避：base 起按 softStreak 翻倍、封顶
-//     softRateMax，且**在软冷却中**（until 未到期）时不推进/不延长（兜底探测不再把
-//     冷却越堆越厚）。不记录模型（不豁免）。
-//
-// 与旧实现的差异：有上游重置时间时绝对不做指数堆加；无重置时间时，「冷却中兜底
-// 探测再 429」不再 softStreak++ 翻倍——这正是用户「全池被推到 2h 封顶」的元凶。
-func (p *Pool) CooldownSoftForModel(uid string, base time.Duration, resetAt time.Time, model, reason string) {
+// CooldownSoftForModel 记录 429 模型级限流的上游恢复时刻。
+// 只认解析出的 resetAt：有则 modelCooldowns[model] 精确等到该时刻（不写账号级 until，
+// 切模型仍可用）；无则不设网关自造重试时间，也不写展示台账。
+func (p *Pool) CooldownSoftForModel(uid string, resetAt time.Time, model, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
-		now := time.Now()
 		if !resetAt.IsZero() {
-			// 有上游重置时间：冷却截止 = min(resetAt, now+softRateMax)，不做指数放大。
 			if e.modelCooldowns == nil {
 				e.modelCooldowns = map[string]modelCooldown{}
 			}
 			e.modelCooldowns[model] = modelCooldown{
-				Until:   p.cappedSoftUntilLocked(now, resetAt),
+				Until:   resetAt,
 				ResetAt: resetAt,
 				Reason:  reason,
 			}
 		} else {
-			// 无解析时间（普通软冷却）：有界退避（base 起按 softStreak 翻倍、封顶
-			// softRateMax）。注意：**在软冷却中**（until 未到期）时不推进/不延长。
-			if e.coolKind != CoolSoft || !now.Before(e.until) {
-				d := p.softDurationLocked(base, e.softStreak+1)
-				e.softStreak++
-				e.until = now.Add(d)
-			}
-			e.coolKind = CoolSoft
-			e.reason = reason
 			clearRoutingModelCooldownsLocked(e)
 		}
 		p.dirty.Store(true)
 	}
-}
-
-// RecordModelRateLimitAudit 记录无法参与模型路由的 6004 展示项。
-// 典型场景是 6004 没有可解析重置时间：账号仍按原有有界退避冷却，
-// 本方法只把模型名挂到 e.until 上供账号页展示，不影响 healthyForModel。
-func (p *Pool) RecordModelRateLimitAudit(uid, model, reason string) {
-	if uid == "" || model == "" {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	e, ok := p.byUID[uid]
-	if !ok {
-		return
-	}
-	now := time.Now()
-	if old, exists := e.modelCooldowns[model]; exists && !old.AuditOnly && old.Until.After(now) {
-		return // 已有真实模型冷却，审计记录不得覆盖路由截止
-	}
-	until := e.until
-	if until.IsZero() || !until.After(now) {
-		until = now.Add(p.softRateMaxOr())
-	}
-	if e.modelCooldowns == nil {
-		e.modelCooldowns = make(map[string]modelCooldown)
-	}
-	e.modelCooldowns[model] = modelCooldown{
-		Until:     until,
-		Reason:    reason,
-		AuditOnly: true,
-	}
-	p.dirty.Store(true)
 }
 
 // clearRoutingModelCooldownsLocked 删除参与选号豁免的模型冷却，保留 AuditOnly 台账。
@@ -460,83 +408,20 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 	return st
 }
 
-// CooldownSoftRate 429/限流文案的**账号级**软冷却入口（handler.applyErrorPolicy 调用）。
-//
-// 语义：
-//   - resetAt 非零（上游带权威重置时间，无论 6004 还是 11140 rate-limiting）→
-//     账号级直到该墙钟（截断到 softRateMax，绝不指数堆加）；**不**在
-//     modelCooldowns 记模型（账号级语义，不产生切模型豁免——普通账号级限流不该
-//     因切模型绕过）。
-//   - resetAt 零值且**不在冷却中**（首次/恢复后的新限流）→ 有界退避：按 softStreak
-//     指数退避并封顶 softRateMax。softStreak 只在真正进入一次新冷却时计数，由
-//     NoteSuccess/reviveCoolingLocked 清零（既有恢复语义）。
-//   - resetAt 零值且**已在软冷却中**（兜底探测再次撞 429）→ 不推进 streak、不延长
-//     until：用户重试/并发兜底探测不得把冷却越堆越厚——这正是旧实现「越重试越冷、
-//     全池被推到 2h 封顶」的元凶（每次探测都 softStreak++ 指数翻倍）。
-func (p *Pool) CooldownSoftRate(uid string, base time.Duration, resetAt time.Time, reason string) {
+// CooldownSoftRate 记录上游明示的限流恢复时刻（明细见上）。
+// 无上游 resetAt 时不设网关自造重试时间。
+func (p *Pool) CooldownSoftRate(uid string, resetAt time.Time, reason string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.byUID[uid]; ok {
-		now := time.Now()
 		if !resetAt.IsZero() {
-			e.until = p.cappedSoftUntilLocked(now, resetAt)
-		} else if e.coolKind != CoolSoft || !now.Before(e.until) {
-			// 新限流（不在有效软冷却中）：推进有界退避；兜底探测（仍在软冷却中）不翻倍。
-			d := p.softDurationLocked(base, e.softStreak+1)
-			e.softStreak++
-			e.until = now.Add(d)
+			e.until = resetAt
+			e.coolKind = CoolSoft
+			e.reason = reason
 		}
-		e.coolKind = CoolSoft
-		e.reason = reason
-		clearRoutingModelCooldownsLocked(e) // 账号级软冷却：清路由豁免，保留审计台账
+		clearRoutingModelCooldownsLocked(e)
 		p.dirty.Store(true)
 	}
-}
-
-// cappedSoftUntilLocked 把上游重置墙钟截断到 softRateMax（now+softRateMax 与 resetAt
-// 取较早者）。resetAt 已过期（时钟偏移/文案过期）时时长钳到时间零点附近，立即恢复。
-// 调用方必须已持有 p.mu。
-func (p *Pool) cappedSoftUntilLocked(now, resetAt time.Time) time.Time {
-	cap := now.Add(p.softRateMaxOr())
-	if resetAt.After(cap) {
-		return cap
-	}
-	if resetAt.After(now) {
-		return resetAt
-	}
-	return now.Add(time.Millisecond)
-}
-
-// softRateMaxOr 返回生效的 softRateMax（未注入时按默认 2h），供封顶计算。
-// 调用方必须已持有 p.mu。
-func (p *Pool) softRateMaxOr() time.Duration {
-	if p.softRateMax > 0 {
-		return p.softRateMax
-	}
-	return defaultSoftRateMax
-}
-
-// softDurationLocked 按连续软冷却次数把基数 d 指数放大：d << (streak-1)，封顶 softRateMax。
-// softRateMax 未注入（<=0）时按 defaultSoftRateMax 算。streak<=1 时原样返回 d。
-// 左移位数受 softStreakShiftMax 限制，避免 streak 极大时移位溢出。
-// 调用方必须已持有 p.mu。
-func (p *Pool) softDurationLocked(d time.Duration, streak int) time.Duration {
-	if streak <= 1 {
-		return d
-	}
-	shift := streak - 1
-	if shift > softStreakShiftMax {
-		shift = softStreakShiftMax
-	}
-	d <<= shift
-	max := p.softRateMax
-	if max <= 0 {
-		max = defaultSoftRateMax
-	}
-	if d > max || d <= 0 { // d<=0：左移溢出成负数/零，同样按封顶兜底
-		d = max
-	}
-	return d
 }
 
 // recordBreakerFailureLocked 累计一次熔断失败；达到阈值则按指数退避熔断。

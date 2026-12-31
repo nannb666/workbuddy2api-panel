@@ -49,7 +49,7 @@ func TestChatRegionSchedulingAndStickyPriority(t *testing.T) {
 			t.Fatalf("%+v: status=%d selected=%s body=%s", tc, rec.Code, selected, rec.Body.String())
 		}
 	}
-	p.CooldownSoftForModel("x", time.Hour, time.Now().Add(time.Hour), "m", "6004")
+	p.CooldownSoftForModel("x", time.Now().Add(time.Hour), "m", "6004")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"global:m","messages":[],"metadata":{"conversation_id":"global-one"}}`)))
 	if rec.Code != 200 || selected != "y" {

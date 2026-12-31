@@ -25,8 +25,6 @@ type Pool struct {
 	breakerThreshold   int
 	breakerCooldown    time.Duration
 	breakerCooldownMax time.Duration
-	// softRateMax 软冷却指数退避的封顶（SetSoftRateMax 注入；默认 defaultSoftRateMax）。
-	softRateMax time.Duration
 	// costExploreInterval costTier 条件探索窗口（issue #136 方案 a′，SetCostExploreInterval
 	// 注入；默认 defaultCostExploreInterval 30m）。tier 0 垄断 + tier 1 存在且距上次
 	// 探索 ≥ 窗口时，本次 pick 生效层切 tier 1-only（探索=搭车改道，零新增上游请求）。
@@ -147,19 +145,9 @@ func (p *Pool) SetBreaker(threshold int, cooldown, cooldownMax time.Duration) {
 	}
 }
 
-// SetSoftRateMax 注入软冷却指数退避的封顶时长（main 从 config 解析后调用）。
-// 非正值保留原值（用默认 2h），风格同 SetBreaker。
-func (p *Pool) SetSoftRateMax(d time.Duration) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if d > 0 {
-		p.softRateMax = d
-	}
-}
-
 // SetCostExploreInterval 注入 costTier 条件探索窗口（main 从 config 解析后调用，
 // issue #136）。0 = 关停（完全回到现状行为）；正值覆盖默认 30m。
-// 注意：与 SetSoftRateMax「非正值保留默认」不同，0 在这里是**合法值**（关停开关，
+// 注意：0 在这里是**合法值**（关停开关，
 // 与 config 的 "0" 关停语义对齐）——不设 0 语义就无法关停探索。
 func (p *Pool) SetCostExploreInterval(d time.Duration) {
 	p.mu.Lock()
@@ -227,7 +215,7 @@ func (p *Pool) CrossDomainFallback() bool {
 }
 
 // SetDegrade 注入连败降权参数（main 从 config 解析后调用，issue #114）。
-// 非正值保留原值（用默认，见 defaultDegrade*），风格同 SetBreaker/SetSoftRateMax。
+// 非正值保留原值（用默认，见 defaultDegrade*），风格同 SetBreaker。
 func (p *Pool) SetDegrade(threshold int, cooldown, cooldownMax time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

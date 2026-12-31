@@ -85,7 +85,7 @@ func TestChatBusyLevels(t *testing.T) {
 
 	// 全池两个号都对同一模型模型级冷却 → busy（客户端据此打「繁忙」标记）。
 	for _, uid := range []string{"u1", "u2"} {
-		p.CooldownSoftForModel(uid, time.Minute, time.Now().Add(time.Hour), "deepseek-v4.1-flash", "6004 model rate limit")
+		p.CooldownSoftForModel(uid, time.Now().Add(time.Hour), "deepseek-v4.1-flash", "6004 model rate limit")
 	}
 	got = levels(post(`{"models":["deepseek-v4.1-flash"]}`))
 	if got["deepseek-v4.1-flash"] != busyLevelBusy {
@@ -234,7 +234,7 @@ func TestCapacityCountsHealthyModelAccountsWithoutInFlightFiltering(t *testing.T
 		&auth.Auth{UID: "in-flight-full"},
 	)
 	p.BlockModelBackoff("model-off", "gpt-4", "11102 model not found")
-	p.CooldownSoftForModel("model-cooling", time.Minute, time.Now().Add(time.Hour), "gpt-4", "test")
+	p.CooldownSoftForModel("model-cooling", time.Now().Add(time.Hour), "gpt-4", "test")
 	p.Pause("paused")
 	p.Disable("disabled", "test")
 	p.Cooldown("cooling", pool.CoolSoft, time.Hour, "test")

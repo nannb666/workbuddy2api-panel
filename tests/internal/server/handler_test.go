@@ -392,82 +392,6 @@ func TestChatRotatesOnHardCredit(t *testing.T) {
 	}
 }
 
-// TestChatSoftCoolsOnRateLimitBody 端到端回归 issue #28：上游用非 429 状态码
-// （400 + 限流文案）表达模型侧限流时，该账号必须进入 CoolSoft 冷却，而不是只换号。
-// 修复前 Classify 归 ErrClient → applyErrorPolicy 走 default 分支只换号不罚，
-// 账号留在可用池里，下一个请求仍会被选中。
-func TestChatSoftCoolsOnRateLimitBody(t *testing.T) {
-	calls := map[string]int{}
-	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		calls[authz]++
-		if authz == "Bearer at-bad" {
-			return 400, `{"code":1,"msg":"The model provider is rate-limiting requests. Please wait a moment and try again."}`, false
-		}
-		return 200, sseOK, true
-	})
-	p := testPoolWith(
-		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
-		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
-	)
-	// 让 bad 积分更高被先选中（与 TestChatRotatesOnHardCredit 同一确定性手法）。
-	p.SetCredits("bad", 2000, 0)
-	p.SetCredits("good", 1000, 0)
-	const soft = 45 * time.Second
-	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: soft})
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
-	}
-	if calls["Bearer at-bad"] != 1 || calls["Bearer at-good"] != 1 {
-		t.Errorf("calls=%v want bad/good 各 1 次", calls)
-	}
-	st, _ := p.Status("bad")
-	if !st.Cooling || st.CoolKind != "soft_rate" {
-		t.Fatalf("bad 应进入 soft_rate 冷却: %+v", st)
-	}
-	// 冷却时长取自注入的 SoftCooldown，不依赖真实等待。
-	if max := int64(soft / time.Second); st.CoolRemaining <= 0 || st.CoolRemaining > max {
-		t.Errorf("cool_remaining_sec=%d want in (0,%d]", st.CoolRemaining, max)
-	}
-
-	// 冷却生效：同一账号在冷却期内不得再被选中。
-	before := calls["Bearer at-bad"]
-	rec2 := httptest.NewRecorder()
-	h.ServeHTTP(rec2, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec2.Code != 200 {
-		t.Fatalf("second code=%d body=%s", rec2.Code, rec2.Body)
-	}
-	if calls["Bearer at-bad"] != before {
-		t.Errorf("冷却中的账号不应再次被选中: calls=%v", calls)
-	}
-}
-
-func TestApplyErrorPolicySoftRateExponentialBackoff(t *testing.T) {
-	// 吸收上游语义：带解析重置时间的 body 对齐墙钟；无时间文案走有界退避，且
-	// **冷却中的重复触发不堆加**（旧「每次都翻倍」正是全池被推到 2h 封顶的元凶）。
-	// 跨冷却期的堆加语义由 pool 包 CooldownSoftRate 测试覆盖；此处锚定 handler 侧
-	// 的调用形态：连续 3 次软限流错误 → 首次 600s，后续不延长。
-	p := pool.New("")
-	p.Add(&auth.Auth{UID: "u1"})
-	h := NewHandler(Config{Pool: p, SoftCooldown: 600 * time.Second})
-
-	for i := 1; i <= 3; i++ {
-		h.applyErrorPolicy("u1", upstream.ErrSoftRate, "", "", nil)
-		st, _ := p.Status("u1")
-		if !st.Cooling || st.CoolKind != "soft_rate" {
-			t.Fatalf("call %d: 应为 soft_rate 冷却: %+v", i, st)
-		}
-		if st.SoftStreak != 1 {
-			t.Errorf("call %d: 冷却中兜底探测不应推进 soft_streak, got %d", i, st.SoftStreak)
-		}
-		if st.CoolRemaining < 600-3 || st.CoolRemaining > 600 {
-			t.Errorf("call %d: cool_remaining_sec=%d want ~600（不堆加）", i, st.CoolRemaining)
-		}
-	}
-}
-
 func TestApplyErrorPolicyNotFoundUsesFixedBase(t *testing.T) {
 	// 404 分流：偶发上游 404 的冷却基数固定 60s（notFoundCooldown），不取 soft_rate
 	// 的 600s 基数，也不受其配置值影响。Cooldown 重构后 404 是固定时长冷却
@@ -512,7 +436,7 @@ func TestApplyErrorPolicyChannelRefusedDoesNotDisable(t *testing.T) {
 	}{
 		{"11128 channel refused", `{"code":"11-128","msg":"request illegal","displayTips":{"en":"This call failed channel verification, possibly because it was not sent from an official client."}}`, upstream.ErrChannelRefused, false, false},
 		{"11140 account restricted", `{"code":11140,"msg":"request illegal"}`, upstream.ErrAccountFault, true, false},
-		{"11140 rate-limiting variant", `{"code":11140,"msg":"The model provider is rate-limiting requests."}`, upstream.ErrSoftRate, false, true},
+		{"11140 rate-limiting variant (no upstream reset)", `{"code":11140,"msg":"The model provider is rate-limiting requests."}`, upstream.ErrSoftRate, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -537,93 +461,6 @@ func TestApplyErrorPolicyChannelRefusedDoesNotDisable(t *testing.T) {
 	}
 }
 
-// TestNewHandlerSoftCooldownDefault 端到端：未注入 SoftCooldown 时基数回落到 600s（原为 60s）。
-func TestNewHandlerSoftCooldownDefault(t *testing.T) {
-	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		if authz == "Bearer at-bad" {
-			return 429, `{"code":1,"msg":"rate limit"}`, false
-		}
-		return 200, sseOK, true
-	})
-	p := testPoolWith(
-		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
-		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
-	)
-	p.SetCredits("bad", 2000, 0)
-	p.SetCredits("good", 1000, 0)
-	h := NewHandler(Config{Pool: p, Upstream: up}) // 不注入 SoftCooldown
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[]}`)))
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
-	}
-	st, _ := p.Status("bad")
-	if !st.Cooling || st.CoolKind != "soft_rate" {
-		t.Fatalf("bad 应进入 soft_rate 冷却: %+v", st)
-	}
-	if st.CoolRemaining <= 599 || st.CoolRemaining > 600 {
-		t.Errorf("default soft cooldown cool_remaining_sec=%d want 600", st.CoolRemaining)
-	}
-}
-
-// TestChatStickyPreservedOnFailureAndReturns 粘性号临时失败 → 本请求换号成功但
-// **保留原绑定**（不改绑）；原号恢复后下一轮自动切回。
-func TestChatStickyPreservedOnFailureAndReturns(t *testing.T) {
-	st := newBindStore()
-	sess := session.New(session.Config{
-		TTL:       time.Minute,
-		Store:     st,
-		Available: func() []string { return []string{"bad", "good"} },
-	})
-	p := testPoolWith(
-		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
-		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
-	)
-	selected := ""
-	badOK := false
-	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		selected = strings.TrimPrefix(authz, "Bearer ")
-		if authz == "Bearer at-bad" && !badOK {
-			return 500, `{"code":500}`, false
-		}
-		return 200, sseOK, true
-	})
-	h := NewHandler(Config{
-		Pool:         p,
-		Upstream:     up,
-		Session:      sess,
-		SoftCooldown: time.Minute,
-	})
-	sess.Bind("conv-1", "bad")
-	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[],"metadata":{"conversation_id":"conv-1"}}`))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
-	}
-	if selected != "at-good" {
-		t.Fatalf("temporary failure should fall back to good, selected=%s", selected)
-	}
-	// 临时故障保留原绑定，不收敛到成功号。
-	if uid, ok := st.lastUID("conv-1"); !ok || uid != "bad" {
-		t.Fatalf("sticky binding should stay on bad, got %s ok=%v (binds=%v)", uid, ok, st.binds)
-	}
-
-	// 原号恢复：下一轮自动切回 bad。
-	badOK = true
-	selected = ""
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[],"metadata":{"conversation_id":"conv-1"}}`)))
-	if rec.Code != 200 || selected != "at-bad" {
-		t.Fatalf("recovered sticky should be used again: code=%d selected=%s body=%s", rec.Code, selected, rec.Body)
-	}
-	if uid, ok := st.lastUID("conv-1"); !ok || uid != "bad" {
-		t.Fatalf("binding should remain bad, got %s ok=%v", uid, ok)
-	}
-}
-
-// TestChatStickySuccessKeepsBinding 粘性号直接成功 → 绑定不变（仍为该号）。
 func TestChatStickySuccessKeepsBinding(t *testing.T) {
 	st := newBindStore()
 	sess := session.New(session.Config{
@@ -822,43 +659,6 @@ func TestChat6004ModelResetCoolsToParsedTime(t *testing.T) {
 	diff := p.PickExcludingForModel(nil, "hy3-x")
 	if diff == nil || diff.UID != "bad" {
 		t.Fatalf("different-model pick should bypass bad soft cooling, got %+v", diff)
-	}
-}
-
-// TestChat6004WithoutResetFallsBackToBackoff 6004 无时间文案 → 退回 600s 基数软冷却
-// （现状不变）。
-func TestChat6004WithoutResetFallsBackToBackoff(t *testing.T) {
-	var calls int
-	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
-		calls++
-		if authz == "Bearer at-bad" {
-			return 429, `{"code":6004,"msg":"model usage limit exceeded"}`, false
-		}
-		return 200, sseOK, true
-	})
-	p := testPoolWith(
-		&auth.Auth{UID: "bad", AccessToken: "at-bad", ExpiresAt: 9999999999},
-		&auth.Auth{UID: "good", AccessToken: "at-good", ExpiresAt: 9999999999},
-	)
-	p.SetCredits("bad", 2000, 0)
-	p.SetCredits("good", 1000, 0)
-	h := NewHandler(Config{Pool: p, Upstream: up, SoftCooldown: time.Minute})
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
-		strings.NewReader(`{"model":"glm-5.3","messages":[]}`)))
-	if rec.Code != 200 {
-		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
-	}
-	st, _ := p.Status("bad")
-	if !st.Cooling || st.CoolKind != "soft_rate" {
-		t.Fatalf("bad should be soft cooling: %+v", st)
-	}
-	// 冷却时长 = 注入 soft 基数(60s)，非解析时间（无重置文案）。
-	if st.CoolRemaining <= 0 || st.CoolRemaining > 60 {
-		t.Errorf("cool_remaining_sec=%d want ~60 (soft base, not parsed)", st.CoolRemaining)
-	}
-	if len(st.RateLimitedModels) != 1 || st.RateLimitedModels[0].Model != "glm-5.3" || st.RateLimitedModels[0].Kind != "rate_limit" {
-		t.Fatalf("rate-limited models=%+v, want audit row for glm-5.3", st.RateLimitedModels)
 	}
 }
 

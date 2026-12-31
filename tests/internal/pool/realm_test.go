@@ -54,7 +54,7 @@ func TestAvailableUIDsForModelRealm(t *testing.T) {
 	p := realmPool(t)
 	// 6004 模型冷却只落在 cn-1 上 → AvailableUIDsForModelRealm("glm-5.2","cn") 排除它，
 	// 但 cn 集合至少还保底 cn-2；global 集合不受 cn 冷却影响。
-	p.CooldownSoftForModel("cn1", 10*time.Minute, time.Now().Add(30*time.Minute), "glm-5.2", "model 6004")
+	p.CooldownSoftForModel("cn1", time.Now().Add(30*time.Minute), "glm-5.2", "model 6004")
 
 	got := p.AvailableUIDsForModelRealm("glm-5.2", "cn")
 	if len(got) != 1 || got[0] != "cn2" {

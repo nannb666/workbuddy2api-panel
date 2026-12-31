@@ -17,9 +17,6 @@ func TestDefault(t *testing.T) {
 	if err := c.normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if c.SoftRateDur.Seconds() != 600 {
-		t.Errorf("soft=%v want 600s", c.SoftRateDur)
-	}
 }
 
 func TestPanelPackageDetailLimit(t *testing.T) {
@@ -111,29 +108,6 @@ func TestEnvOverride(t *testing.T) {
 	}
 }
 
-func TestBadDuration(t *testing.T) {
-	dir := t.TempDir()
-	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"cooldown":{"soft_rate":"not-a-duration"}}`), 0o600)
-	if _, err := Load(fp); err == nil {
-		t.Fatal("want error for bad duration")
-	}
-}
-
-func TestHardCreditKeyIgnored(t *testing.T) {
-	// 退役的 hard_credit 键作为 JSON 未知字段被自然忽略，不报错。
-	dir := t.TempDir()
-	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"cooldown":{"hard_credit":"not-a-duration","soft_rate":"30s"}}`), 0o600)
-	c, err := Load(fp)
-	if err != nil {
-		t.Fatalf("hard_credit must be ignored (not validated): %v", err)
-	}
-	if c.SoftRateDur.Seconds() != 30 {
-		t.Errorf("soft_rate=%v want 30s", c.SoftRateDur)
-	}
-}
-
 func TestNewPoolConfigDefaults(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
@@ -159,9 +133,6 @@ func TestNewPoolConfigDefaults(t *testing.T) {
 	}
 	if c.Pool.Prefer == nil || c.Pool.Prefer.Key != "expiring" || c.Pool.Prefer.Dir != -1 || c.ExpiringSoonDur != 7*24*time.Hour {
 		t.Errorf("prefer defaults: %+v window=%v", c.Pool.Prefer, c.ExpiringSoonDur)
-	}
-	if c.SoftRateMaxDur.Hours() != 2 {
-		t.Errorf("soft_rate_max=%v want 2h", c.SoftRateMaxDur)
 	}
 	if !c.SessionSticky.Enabled {
 		t.Error("session_sticky.enabled want true")
@@ -219,22 +190,6 @@ func TestPoolConfigParsedFromFile(t *testing.T) {
 	}
 }
 
-func TestSoftRateMaxParsedFromFile(t *testing.T) {
-	dir := t.TempDir()
-	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"cooldown":{"soft_rate":"5m","soft_rate_max":"45m"}}`), 0o600)
-	c, err := Load(fp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.SoftRateDur.Minutes() != 5 {
-		t.Errorf("soft_rate=%v want 5m", c.SoftRateDur)
-	}
-	if c.SoftRateMaxDur.Minutes() != 45 {
-		t.Errorf("soft_rate_max=%v want 45m", c.SoftRateMaxDur)
-	}
-}
-
 func TestLegacyConfigKeepsPreferExpiringEnabled(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "c.json")
@@ -258,29 +213,6 @@ func TestNegativeExpiringSoonClampsToDisabled(t *testing.T) {
 	}
 	if c.ExpiringSoonDur != 0 || c.Pool.ExpiringSoon != "0" {
 		t.Fatalf("negative window=%v/%q want 0/0", c.ExpiringSoonDur, c.Pool.ExpiringSoon)
-	}
-}
-
-func TestSoftRateMaxEmptyFallsBackToDefault(t *testing.T) {
-	// 键缺席 → Default() 的 2h 保留（空串无法 ParseDuration）。
-	dir := t.TempDir()
-	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"cooldown":{"soft_rate":"90s"}}`), 0o600)
-	c, err := Load(fp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.SoftRateMaxDur.Hours() != 2 {
-		t.Errorf("soft_rate_max=%v want 2h fallback", c.SoftRateMaxDur)
-	}
-}
-
-func TestBadSoftRateMax(t *testing.T) {
-	dir := t.TempDir()
-	fp := filepath.Join(dir, "c.json")
-	os.WriteFile(fp, []byte(`{"cooldown":{"soft_rate_max":"oops"}}`), 0o600)
-	if _, err := Load(fp); err == nil {
-		t.Fatal("want error for bad soft_rate_max")
 	}
 }
 

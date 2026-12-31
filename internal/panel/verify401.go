@@ -22,13 +22,8 @@ func (p *Panel) verify401(a *auth.Auth) upstream.VerifyVerdict {
 			log.Printf("401 verify refresh save uid=%s: %v", a.UID, err)
 		}
 	case upstream.VerifyInconclusive:
-		cd := 600 * time.Second
-		if p.cfg.Live != nil {
-			if d := p.cfg.Live.Load().SoftCooldown; d > 0 {
-				cd = d
-			}
-		}
-		p.cfg.Pool.CooldownSoftRate(a.UID, cd, time.Time{}, "401 unauthorized (inconclusive)")
+		// 无可判词，不设网关重试时间。
+		p.cfg.Pool.CooldownSoftRate(a.UID, time.Time{}, "401 unauthorized (inconclusive)")
 	default:
 		p.cfg.Pool.Disable(a.UID, "401 unauthorized (re-login required)")
 	}

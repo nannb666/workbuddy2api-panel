@@ -106,7 +106,8 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 	// 优先级是最高排序键：候选集先收敛到最高优先级组。禁用/冷却/并发满/保底/
 	// 模型级冷却已在上面作为硬过滤剔除；高优先级号不可服务时自然降级到下一组。
 	cands = maxPriorityCandidates(cands)
-	// 选号优先：先按配置字段分档只留最优档（同档内继续成本分层 + 加权随机）。
+	// 选号优先：严格最优（只保留最优值账号，同值并列再由后续权重打散）。
+	// 顺序在成本分层之前，确保「剩余比例高」等显式配置不被免费号覆盖。
 	cands = p.preferTierCandidates(cands, now)
 	// 同优先级内首选域优先；首选域没有可选项时才用另一域（裸模型名跨域）。
 	if includeOther && realm != "" {
@@ -122,6 +123,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 	}
 	// top5 短名单按权重降序截断（而非 credits 单纯降序）：否则闲置补偿根本进不了
 	// 短名单决策，低 credits 但久置的账号会永远排不进 top5。
+	// 严格 prefer 模式下不再按权重截断 top5，避免高权重低优先账号挤掉最优账号。
 	// maxCredits 统一用**全集口径**（tier 过滤前的全部 healthy 候选）：截断排序与
 	// 抽签权重共享同一基准，两个阶段权重可比。
 	var maxCredits int64
@@ -248,7 +250,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 	// candsAll 保留截断前的全候选（权重降序），供 LRU 兜底在全量范围选最旧者，
 	// 避免 top5 字典序截断把等权重靠后账号饿死（惊群根因之一）。
 	candsAll := cands
-	if len(cands) > 5 {
+	if p.preferKey == "" && len(cands) > 5 {
 		cands = cands[:5]
 	}
 	var e *entry
@@ -256,10 +258,15 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string, includeOther 
 	// 本函数（写锁），每个进入者都把 lastUsed 置为 now —— 于是同一瞬间的第 2..N 个
 	// 进入者看到前一个账号 lastUsed==now（距今 0 < minPickGap），被自然挤向其他账号。
 	// 关键：lastUsed 在锁内赋值，使时间窗口判定在并发下可重入。
+	// 严格 prefer 模式下已按最优值收敛，不再用 minPickGap 挤掉唯一最优号。
 	eligible := make([]*entry, 0, len(cands))
-	for _, c := range cands {
-		if now.Sub(c.lastUsed) >= minPickGap {
-			eligible = append(eligible, c)
+	if p.preferKey != "" {
+		eligible = append(eligible, cands...)
+	} else {
+		for _, c := range cands {
+			if now.Sub(c.lastUsed) >= minPickGap {
+				eligible = append(eligible, c)
+			}
 		}
 	}
 	if len(eligible) == 0 {
@@ -592,6 +599,9 @@ func (p *Pool) preferValue(e *entry, now time.Time) float64 {
 		}
 		return 0
 	case "ratio":
+		if e.creditsTotal == -1 {
+			return 1 // 企业版不限量：与面板剩余比例口径一致，按 100% 算
+		}
 		if e.creditsTotal > 0 {
 			return float64(e.credits) / float64(e.creditsTotal)
 		}
@@ -607,7 +617,7 @@ func (p *Pool) preferValue(e *entry, now time.Time) float64 {
 	return 0
 }
 
-// preferTierCandidates 按选号优先规则把候选分档，只保留最优档。
+// preferTierCandidates 按选号优先规则只保留严格最优值的账号（同值并列保留）。
 // key 为空或候选不足 2 个时原样返回（等价于关闭）。
 func (p *Pool) preferTierCandidates(cands []*entry, now time.Time) []*entry {
 	if p.preferKey == "" || len(cands) < 2 {

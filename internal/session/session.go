@@ -314,6 +314,26 @@ func (r *Router) Bind(key, uid string) {
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 }
 
+// BindIf 仅当当前绑定仍等于 expectedUID（或已过期/不存在）时才写入 uid，
+// 防止同会话并发请求后写覆盖先写（sub2api CompareAndBind 语义）。
+// 返回是否写入。
+func (r *Router) BindIf(key, expectedUID, uid string) bool {
+	if key == "" || uid == "" {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	e, found := r.entries[key]
+	if found && !expired(e, now, r.cfg.TTL) && e.uid != expectedUID {
+		r.mu.Unlock()
+		return false
+	}
+	r.entries[key] = entry{uid: uid, lastActive: now}
+	r.mu.Unlock()
+	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
+	return true
+}
+
 // Unbind 解除会话绑定（请求失败时调用，让该会话下次重新分配）。返回是否存在。
 func (r *Router) Unbind(key string) bool {
 	r.mu.Lock()

@@ -499,7 +499,7 @@ func parseQueueRetryAfter(body []byte) (time.Duration, bool) {
 }
 
 // retryAfterSanity 解析结果的上限（超过视为上游异常值丢弃，回落本地计算），
-// 与 pool 的 softRateMax 默认 2h 同量级。
+// 与常见上游限流窗口同量级。
 const retryAfterSanity = 2 * time.Hour
 
 // ParseRetryAfter 从限流/拦截响应头解析上游明示的等待时长：

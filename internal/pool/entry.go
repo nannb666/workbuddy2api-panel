@@ -158,11 +158,9 @@ type RateLimitedModel struct {
 	Model string `json:"model"`
 	// Kind 区分限流与模型不可用：6004 是 rate_limit，11102 是 model_unavailable。
 	Kind string `json:"kind"`
-	// Until 冷却到期时刻 = 该模型的独立冷却截止（modelCooldowns[m].Until，截断后），
-	// 多模型限流时不再等于 Status.Until（账号级）。
+	// Until 该模型的独立冷却截止（6004：= ResetAt 上游恢复时刻；11102：退避 TTL）。
 	Until time.Time `json:"until,omitempty"`
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）；
-	// 截断后 Until==ResetAt 时省略 ResetAt 让台账自然减少一列。
+	// ResetAt 上游「将在 … 重置」的原始墙钟；与 Until 相同通常省略。
 	ResetAt time.Time `json:"reset_at,omitempty"`
 	// Reason 触发原因（运维可读文案）。
 	Reason string `json:"reason,omitempty"`
@@ -174,11 +172,9 @@ type RateLimitedModel struct {
 //   - 11102 该后端无此模型：Until 为指数退避 TTL（6h 起、封顶 24h）；Hits 记录
 //     累计命中次数驱动退避（6004 无 hits 概念，Hits 恒 0）。
 type modelCooldown struct {
-	// Until 该模型的冷却截止（6004：now+min(resetAt-now, soft_rate_max)；11102：now+退避 TTL）。
+	// Until 该模型的冷却截止（6004：= ResetAt 上游恢复时刻；11102：now+退避 TTL）。
 	Until time.Time
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）。
-	// 与 Until 的区别同：Until 可能截断，ResetAt 是上游权威恢复时刻。
-	// 11102 无重置文案，ResetAt 恒零值。
+	// ResetAt 上游「将在 … 重置」的原始墙钟（6004 / 11102 无重置文案时恒零值）。
 	ResetAt time.Time
 	// Reason 触发原因（透出运维可读文案，同 Status.Reason）。
 	Reason string
@@ -552,10 +548,6 @@ const (
 	defaultBreakerCooldown    = 30 * time.Minute
 	defaultBreakerCooldownMax = 6 * time.Hour
 )
-
-// defaultSoftRateMax 软冷却指数退避的默认封顶：softRateMax 未注入（<=0）时按此值算，
-// 避免测试/裸用池时退避无上限。
-const defaultSoftRateMax = 2 * time.Hour
 
 // defaultDegrade* 连败降权默认参数（issue #114）：连败 5 次临时出池 10 分钟。
 const (

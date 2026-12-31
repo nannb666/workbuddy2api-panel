@@ -157,8 +157,8 @@ func (p *Pool) AvailableUIDsForModelRealms(model, preferredRealm string, include
 }
 
 // WeightedAvailableUIDsForModelPriority 返回新粘性会话的可分配账号列表：
-// 只保留最高优先级组；同优先级内首选域优先，首选域没有可分配账号时才用另一域。
-// 与 pick 的优先级口径一致；快过期账号仍按虚拟实例权重展开（同组内温和偏好）。
+// 先按最高优先级组收敛，再按选号优先规则只保留最优值账号，同优先级内首选域优先；
+// 同值并列保序返回，由 session.Router 的哈希打散。显式 cn:/global: 前缀只在该域内分配。
 // includeOther=false 时只在 preferredRealm 内分配（显式 cn:/global: 前缀）。
 func (p *Pool) WeightedAvailableUIDsForModelPriority(model, preferredRealm string, includeOther bool) []string {
 	p.mu.RLock()
@@ -184,6 +184,7 @@ func (p *Pool) WeightedAvailableUIDsForModelPriority(model, preferredRealm strin
 		return nil
 	}
 	cands = maxPriorityCandidates(cands)
+	cands = p.preferTierCandidates(cands, now)
 	if includeOther && preferredRealm != "" {
 		if pref := realmCandidates(cands, preferredRealm); len(pref) > 0 {
 			cands = pref
@@ -192,13 +193,7 @@ func (p *Pool) WeightedAvailableUIDsForModelPriority(model, preferredRealm strin
 	sort.Slice(cands, func(i, j int) bool { return cands[i].a.UID < cands[j].a.UID })
 	out := make([]string, 0, len(cands))
 	for _, e := range cands {
-		slots := 1
-		if p.preferKey == "expiring" && expiringNow(e, now) {
-			slots = expiringVirtualSlots
-		}
-		for i := 0; i < slots; i++ {
-			out = append(out, e.a.UID)
-		}
+		out = append(out, e.a.UID)
 	}
 	return out
 }

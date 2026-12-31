@@ -48,14 +48,14 @@ type Config struct {
 	StickyCount func() int
 	// RedisMode 观测字段（"upstash" / "noop"），供 /status 透出。
 	RedisMode    string
-	SoftCooldown time.Duration // 429/限流文案软冷却基数，默认 600s（连续触发指数退避，封顶 soft_rate_max）
+	SoftCooldown time.Duration // 仅用于 401 unknown / 14017 等非限流短冷却；限流只认上游恢复时间
 	RefreshSkew  time.Duration // token 提前刷新窗口，默认 10m
 
 	// Panel 管理面板 handler（可选；nil = 不挂载）。挂载在 /panel/ 前缀下，
 	// 面板自带 Bearer 鉴权（同一 api_key）与内嵌静态资源，主路由只做转发。
 	Panel http.Handler
 
-	// Live 运行期可变配置（面板在线改 api_key / soft_rate / 脱敏开关时立即生效）。
+	// Live 运行期可变配置（面板在线改 api_key / 脱敏开关时立即生效）。
 	// nil 时回退静态字段（测试与裸用场景）。
 	Live *livecfg.Holder
 
@@ -112,7 +112,6 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 	}
 	return livecfg.Snapshot{
 		APIKey:                 h.cfg.APIKey,
-		SoftCooldown:           h.cfg.SoftCooldown,
 		RecordClientInfo:       h.cfg.RecordClientInfo,
 		HiddenModels:           livecfg.NormalizeHiddenModels(h.cfg.ModelsHidden),
 		PromptMode:             h.cfg.PromptMode,
@@ -148,33 +147,32 @@ func (h *Handler) sessionRouter() *session.Router {
 	return h.cfg.Session
 }
 
-// stickyBindingPreservable 判断当前不可用的粘性绑定是否只是临时故障：
-//   - 账号已删除、已禁用，或显式域不匹配 → 永久失效，应解绑；
-//   - 冷却 / 熔断 / 连败降权 / 并发满 / 模型级限流 / 暂停选号 / 积分保底
-//     都可恢复 → 保留绑定，本请求临时走普通轮换，原号恢复后自动切回。
+// stickyBindingPreservable 对齐 sub2api：只有「瞬时并发满」值得保留绑定等下一轮；
+// 冷却 / 熔断 / 连败降权 / 暂停选号 / 模型级限流 / 积分保底都直接解绑，
+// 避免请求反复挑同一个当前不可服务的号再绕路，也避免长时间钉住坏号。
 func (h *Handler) stickyBindingPreservable(uid, realm string, crossRealm bool) bool {
 	if h == nil || h.cfg.Pool == nil || uid == "" {
 		return false
 	}
 	st, ok := h.cfg.Pool.Status(uid)
-	if !ok || st.Disabled {
+	if !ok || st.Disabled || st.Paused || st.Cooling || !st.DegradeUntil.IsZero() {
 		return false
 	}
 	if !crossRealm && realm != "" && st.Realm != realm {
 		return false
 	}
-	return true
+	// 只对「健康且并发刚满」保留绑定；其余情况（模型限流/保底等）解绑重分配。
+	concLimit := st.ConcurrencyLimit
+	return concLimit > 0 && st.Concurrency >= concLimit
 }
 
-// softCooldown 返回当前生效的软冷却基数（热改优先，<=0 回退默认）。
+// SoftCooldownDefault 401 unknown / 14017 等非限流短冷却的固定基数。
+// 限流/WAF 已改为只认上游恢复时间，不再有 soft_rate / soft_rate_max 配置与指数退避。
+const SoftCooldownDefault = 600 * time.Second
+
+// softCooldown 返回非限流短冷却基数。
 func (h *Handler) softCooldown() time.Duration {
-	if d := h.loadLive().SoftCooldown; d > 0 {
-		return d
-	}
-	if h.cfg.SoftCooldown > 0 {
-		return h.cfg.SoftCooldown
-	}
-	return 600 * time.Second
+	return SoftCooldownDefault
 }
 
 // waitForConcurrency 在所有账号并发已满时等待空位（默认 30s、排队上限 100）。
@@ -275,9 +273,6 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if cfg.ConcurrencyWaitQueue <= 0 {
 		cfg.ConcurrencyWaitQueue = 100
-	}
-	if cfg.SoftCooldown <= 0 {
-		cfg.SoftCooldown = 600 * time.Second // 软限流基数（连续触发按指数退避放大）
 	}
 	if cfg.RefreshSkew <= 0 {
 		cfg.RefreshSkew = 10 * time.Minute
@@ -990,10 +985,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	stickyUID := ""
 	preserveSticky := false
+	stickyExpected := "" // 请求开始时观察到的绑定号，供 CAS 防并发后写覆盖
 	if h.sessionRouter() != nil && sessKey != "" {
-		// 按模型解析：绑定号在**当前模型**不可用（6004/11102/冷却/并发满/保底）时，
-		// 不删绑重分配，而是保留绑定 + 本请求临时轮换；原号在 TTL 内恢复后自动切回。
-		// 永久失效（账号删除/禁用/显式域不符）才解绑。
+		// 按模型解析：临时并发满保留绑定故障顶替；冷却/模型限流/禁用/积分保底
+		// 等直接解绑重分配（对齐 sub2api，跳过当前不可服务号节省时间）。
 		var uid string
 		var ok, preserved bool
 		if h.cfg.Pool.StrategyForRealm(realm) != pool.WeightedRandom {
@@ -1003,9 +998,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok {
 			stickyUID = uid
+			stickyExpected = uid
 		} else if preserved {
 			if h.stickyBindingPreservable(uid, realm, crossRealm) {
 				preserveSticky = true
+				stickyExpected = uid
 			} else {
 				h.sessionRouter().Unbind(sessKey)
 			}
@@ -1680,7 +1677,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 				if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-					h.sessionRouter().Bind(sessKey, acct.UID)
+					h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
 				}
 			default:
 				// 真成功：这一跳读完且上游没有报错，才记成功并让粘性跟上。
@@ -1693,7 +1690,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// preserveSticky=true 表示原绑定只是临时故障、本请求借号：保留原绑定，
 				// 成功也不改绑，原号在 TTL 内恢复后自动切回。
 				if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-					h.sessionRouter().Bind(sessKey, acct.UID)
+					h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
 				}
 			}
 			credit, hasCredit := stats.Credit()
@@ -1790,7 +1787,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		// preserveSticky=true：原绑定临时故障、本请求借号，保留原绑定不改绑。
 		if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-			h.sessionRouter().Bind(sessKey, acct.UID)
+			h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
 		}
 		return
 	}
@@ -1978,13 +1975,10 @@ func isUpstreamTimeout(err error, clientGone bool) bool {
 //
 // 十条路径，各司其职：
 //   - ErrHardCredit → MarkCreditsExhausted：本地置 0，交给零积分模型过滤（免费模型仍可用）。
-//   - ErrSoftRate → 优先对齐上游重置墙钟（带「将在 … 重置」时 6004 走模型级豁免、
-//     非 6004 走账号级，均不指数堆加）；无重置时间才走有界退避。冷却时长优先采信
-//     Retry-After 头（uerr.RetryAfter，body 文案墙钟之外的头形态来源）。
-//   - ErrWafBlock → 账号级软冷却：**不 Disable**——WAF 403 是 IP/指纹维频控信号，
-//     罚过即走、到期自愈。时长优先 Retry-After 头；缺失按 wafCooldownBase(60s)
-//     起 · softStreak 指数、封顶 soft_rate_max 的既有 CooldownSoftRate 有界退避。
-//     基数经 jitterDur 抖动（防多账号同相位冷却到期再聚团）。
+//   - ErrSoftRate → 只认上游明示恢复时刻（body 重置文案 / Retry-After 头），
+//     6004 走模型级豁免、非 6004 走账号级冷却，精确等到该墙钟；
+//     无上游恢复时间则不设网关重试时间，继续轮换其它账号。
+//   - ErrWafBlock → **不 Disable**；只认上游 Retry-After，无明示时间不冷却。
 //   - ErrNotFound → Cooldown(CoolSoft, notFoundCooldown 固定 60s)：短冷却防雪崩。
 //   - ErrSessionDead → Disable：session 死亡，永久禁用（需人工重登）。
 //   - ErrContentBlocked → 不罚账号；passthrough 首遇触发降级重试，最终仍拦则回 400。
@@ -2015,45 +2009,35 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 		// 签到/余额回满后自动恢复。立即换号。
 		h.cfg.Pool.MarkCreditsExhausted(uid)
 	case upstream.ErrSoftRate:
-		// 统一对齐上游重置时间：只要 body 带「将在 … 重置」，无论业务 code 是
-		// 6004 还是 11140 rate-limiting 等形态，都精确冷却到该墙钟、绝不指数堆加。
-		//   - 模型级（6004）→ CooldownSoftForModel：写 modelCooldowns[model]，切模型豁免。
-		//   - 账号级（非 6004）→ CooldownSoftRate：写账号级 until，不产生模型豁免。
+		// 只认上游明示的恢复时刻（文案 ParseRateReset，或 Retry-After 头），
+		// 精确等到该墙钟；无上游恢复时间则不设网关重试时间，继续轮换其它账号。
 		modelRateLimited := upstream.IsModelRateLimit(body)
 		if resetAt, ok := upstream.ParseRateReset(body); ok {
 			if modelRateLimited {
-				h.cfg.Pool.CooldownSoftForModel(uid, h.softCooldown(), resetAt, model, "6004 model rate limit")
+				h.cfg.Pool.CooldownSoftForModel(uid, resetAt, model, "6004 model rate limit")
 				return
 			}
-			h.cfg.Pool.CooldownSoftRate(uid, h.softCooldown(), resetAt, "429 rate limit")
+			h.cfg.Pool.CooldownSoftRate(uid, resetAt, "429 rate limit")
 			return
 		}
-		// body 无重置文案但带 Retry-After 头 → 冷却到该时刻（不做指数堆加）。
-		// 头优先于「有界退避」，但低于 body 重置文案（文案是上游更权威的口径）。
 		if uerr != nil && uerr.RetryAfter > 0 {
-			h.cfg.Pool.CooldownSoftRate(uid, h.softCooldown(), time.Now().Add(uerr.RetryAfter), "429 rate limit (retry-after)")
+			resetAt := time.Now().Add(uerr.RetryAfter)
 			if modelRateLimited {
-				h.cfg.Pool.RecordModelRateLimitAudit(uid, model, "6004 model rate limit (reset unknown)")
+				h.cfg.Pool.CooldownSoftForModel(uid, resetAt, model, "6004 model rate limit (retry-after)")
+				return
 			}
+			h.cfg.Pool.CooldownSoftRate(uid, resetAt, "429 rate limit (retry-after)")
 			return
 		}
-		// 无重置时间 → 账号级有界退避（soft_rate 基数起、softStreak 翻倍、封顶
-		// soft_rate_max；已在冷却中的兜底探测不翻倍）。基数取 h.softCooldown()
-		// （热改优先），管理面板改 soft_rate 后立即生效。
-		h.cfg.Pool.CooldownSoftRate(uid, h.softCooldown(), time.Time{}, "429 rate limit")
 		if modelRateLimited {
-			h.cfg.Pool.RecordModelRateLimitAudit(uid, model, "6004 model rate limit (reset unknown)")
+			h.cfg.Pool.CooldownSoftForModel(uid, time.Time{}, model, "6004 model rate limit (reset unknown)")
 		}
 	case upstream.ErrWafBlock:
-		// WAF 403（无业务信封拦截形态）。软冷却复用 CooldownSoftRate 家族：基数
-		// wafCooldownBase（60s，抖动后落 [45s,75s]）、softStreak 指数升级、封顶
-		// soft_rate_max、冷却中兜底探测不翻倍——全部继承既有语义。
-		// Retry-After 头优先（WAF 拦截页可能带该头）。不 Disable。
+		// WAF 403 是 IP/指纹维频控信号；只认上游 Retry-After，
+		// 无明示时间不设网关自造冷却。
 		if uerr != nil && uerr.RetryAfter > 0 {
-			h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Now().Add(uerr.RetryAfter), "waf 403 block (retry-after)")
-			return
+			h.cfg.Pool.CooldownSoftRate(uid, time.Now().Add(uerr.RetryAfter), "waf 403 block (retry-after)")
 		}
-		h.cfg.Pool.CooldownSoftRate(uid, jitterDur(wafCooldownBase), time.Time{}, "waf 403 block")
 	case upstream.ErrSessionDead:
 		h.cfg.Pool.Disable(uid, "12153 session dead")
 		h.startSessionStatusProbe(uid)
@@ -2069,7 +2053,7 @@ func (h *Handler) applyErrorPolicy(uid string, kind upstream.ErrKind, body, mode
 				}
 				return
 			case upstream.VerifyInconclusive:
-				h.cfg.Pool.CooldownSoftRate(uid, h.softCooldown(), time.Time{}, "401 unauthorized (inconclusive)")
+				h.cfg.Pool.CooldownSoftRate(uid, time.Time{}, "401 unauthorized (inconclusive)")
 				return
 			}
 		}
@@ -2167,13 +2151,6 @@ func writeOpenAIError(w http.ResponseWriter, status int, code, msg string) {
 		},
 	})
 }
-
-// wafCooldownBase WAF 403 软冷却基数（建议 60s 起；抖动 ±25% 后落 [45s,75s]，
-// 实际进入 CooldownSoftRate 后再按 softStreak 指数、封顶 soft_rate_max）。
-// 与 SoftCooldown 分流的原因：WAF 403 是 IP/指纹维频控，信号比 429「账号级限流」轻
-// （账号本身健康），但比 404 重（带粘性会连环）；60s 级的快速避让已足够让频控窗口
-// 滑过。抖动复用 backoff.go jitterDur（单一来源）。
-const wafCooldownBase = 60 * time.Second
 
 // writeOpenAIErrorHint 同 writeOpenAIError，另在 error 对象上附加
 // error.gateway_hint（hint 为空串时不带字段——未覆盖形态不编造）。

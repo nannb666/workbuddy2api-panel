@@ -52,8 +52,8 @@ func TestModelCooldownsBDoesNotOverwriteA(t *testing.T) {
 	p.Add(&auth.Auth{UID: "u1"})
 	resetA := time.Now().Add(2 * time.Hour)
 	// 模拟真实路径两次 6004：A(2h) 然后 B(1h)。
-	p.CooldownSoftForModel("u1", 600*time.Second, resetA, "glm-5.3", "6004 model rate limit")
-	p.CooldownSoftForModel("u1", 600*time.Second, time.Now().Add(1*time.Hour), "hy3-x", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", resetA, "glm-5.3", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", time.Now().Add(time.Hour), "hy3-x", "6004 model rate limit")
 
 	p.mu.RLock()
 	e := p.byUID["u1"]
@@ -77,7 +77,7 @@ func TestCooldownSoftForModelDoesNotClobberUntil(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	reset := time.Now().Add(30 * time.Minute)
-	p.CooldownSoftForModel("u1", 600*time.Second, reset, "glm-5.3", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", reset, "glm-5.3", "6004 model rate limit")
 	p.mu.RLock()
 	e := p.byUID["u1"]
 	until := e.until
@@ -91,25 +91,23 @@ func TestCooldownSoftForModelDoesNotClobberUntil(t *testing.T) {
 	}
 }
 
-// TestCooldownSoftForModelCapsUntilKeepsResetAt 6004 写 modelCooldowns：
-// until 截断到 soft_rate_max，reset_at 保留上游原始墙钟（issue #36 台账语义迁移）。
-func TestCooldownSoftForModelCapsUntilKeepsResetAt(t *testing.T) {
+// 模型冷却精确等到上游 resetAt，不截断。
+func TestCooldownSoftForModelUsesUpstreamReset(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
-	p.SetSoftRateMax(10 * time.Minute)
-	reset := time.Now().Add(2 * time.Hour) // 远超封顶 → until 截断到 10m，reset_at 保留 2h
-	p.CooldownSoftForModel("u1", 600*time.Second, reset, "glm-5.3", "6004 model rate limit")
+	reset := time.Now().Add(2 * time.Hour)
+	p.CooldownSoftForModel("u1", reset, "glm-5.3", "6004 model rate limit")
 	p.mu.RLock()
 	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
 	p.mu.RUnlock()
 	if !ok {
 		t.Fatal("modelCooldowns 缺少 glm-5.3")
 	}
-	if rem := mc.Until.Sub(time.Now()); rem <= 0 || rem > 10*time.Minute+time.Second {
-		t.Errorf("Until 应在 (0,10m] 区间，实际剩余 %v", rem)
+	if d := mc.Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("Until=%v want ~reset=%v", mc.Until, reset)
 	}
 	if d := mc.ResetAt.Sub(reset); d < -time.Second || d > time.Second {
-		t.Errorf("ResetAt=%v want ~2h 后=%v", mc.ResetAt, reset)
+		t.Errorf("ResetAt=%v want ~reset=%v", mc.ResetAt, reset)
 	}
 }
 
@@ -119,7 +117,7 @@ func TestHealthyForModelAfterModelSpecific6004(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	reset := time.Now().Add(30 * time.Minute)
-	p.CooldownSoftForModel("u1", 600*time.Second, reset, "glm-5.3", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", reset, "glm-5.3", "6004 model rate limit")
 	p.mu.RLock()
 	e := p.byUID["u1"]
 	p.mu.RUnlock()
@@ -169,7 +167,7 @@ func TestModelCooldownsPreservedByNoteSuccess(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	resetA := time.Now().Add(2 * time.Hour)
-	p.CooldownSoftForModel("u1", 600*time.Second, resetA, "glm-5.3", "6004 model rate limit")
+	p.CooldownSoftForModel("u1", resetA, "glm-5.3", "6004 model rate limit")
 	p.NoteSuccess("u1") // 其他模型成功
 	p.mu.RLock()
 	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
@@ -190,7 +188,7 @@ func TestModelCooldownsPreservedByNoteSuccess(t *testing.T) {
 func TestModelCooldownsSurviveRevive(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
-	p.CooldownSoftForModel("u1", 600*time.Second, time.Now().Add(time.Hour), "glm-5.3", "6004")
+	p.CooldownSoftForModel("u1", time.Now().Add(time.Hour), "glm-5.3", "6004")
 	p.ReenableIfCredits("u1", 500, 0)
 	p.mu.RLock()
 	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
@@ -276,37 +274,6 @@ func TestRateLimitedModelsMultiModel(t *testing.T) {
 	}
 }
 
-// 无重置时间的 6004 只写 AuditOnly 台账：账号页可见，但不得改变模型路由。
-func TestModelRateLimitAuditDoesNotAffectRouting(t *testing.T) {
-	p := New("")
-	p.Add(&auth.Auth{UID: "u1"})
-	p.CooldownSoftRate("u1", time.Minute, time.Time{}, "429 rate limit")
-	p.RecordModelRateLimitAudit("u1", "glm-5.3", "6004 model rate limit (reset unknown)")
-
-	p.mu.Lock()
-	e := p.byUID["u1"]
-	mc, ok := e.modelCooldowns["glm-5.3"]
-	if ok && mc.AuditOnly {
-		mc.Until = time.Now().Add(time.Hour)
-		e.modelCooldowns["glm-5.3"] = mc
-	}
-	p.mu.Unlock()
-	if !ok || !mc.AuditOnly {
-		t.Fatalf("audit entry missing: %+v ok=%v", mc, ok)
-	}
-	if e.modelCooled(time.Now(), "glm-5.3") {
-		t.Fatal("AuditOnly 台账不得参与 modelCooled")
-	}
-	if e.modelExempt() {
-		t.Fatal("仅 AuditOnly 台账不得让账号进入模型豁免形态")
-	}
-
-	st, _ := p.Status("u1")
-	if len(st.RateLimitedModels) != 1 || st.RateLimitedModels[0].Kind != "rate_limit" {
-		t.Fatalf("audit status = %+v, want one rate_limit row", st.RateLimitedModels)
-	}
-}
-
 // 11102 与 6004 共用台账但必须输出不同 kind。
 func TestRateLimitedModelKindModelUnavailable(t *testing.T) {
 	p := New("")
@@ -315,29 +282,6 @@ func TestRateLimitedModelKindModelUnavailable(t *testing.T) {
 	st, _ := p.Status("u1")
 	if len(st.RateLimitedModels) != 1 || st.RateLimitedModels[0].Kind != "model_unavailable" {
 		t.Fatalf("rows=%+v want model_unavailable", st.RateLimitedModels)
-	}
-}
-
-// AuditOnly 标记必须跨重启保留，否则无重置时间的 6004 展示项会失忆并参与路由。
-func TestModelRateLimitAuditPersists(t *testing.T) {
-	dir := t.TempDir()
-	fp := dir + "/state.json"
-	p := New(fp)
-	p.Add(&auth.Auth{UID: "u1"})
-	p.CooldownSoftRate("u1", time.Minute, time.Time{}, "429 rate limit")
-	p.RecordModelRateLimitAudit("u1", "glm-5.3", "6004 model rate limit (reset unknown)")
-	p.Flush()
-
-	p2 := New(fp)
-	p2.Add(&auth.Auth{UID: "u1"})
-	p2.mu.RLock()
-	mc, ok := p2.byUID["u1"].modelCooldowns["glm-5.3"]
-	p2.mu.RUnlock()
-	if !ok || !mc.AuditOnly {
-		t.Fatalf("audit entry not restored: %+v ok=%v", mc, ok)
-	}
-	if p2.byUID["u1"].modelExempt() {
-		t.Fatal("restored AuditOnly entry must not create model exemption")
 	}
 }
 
@@ -404,7 +348,7 @@ func TestModelCooldownsPickSkipsLimitedModel(t *testing.T) {
 	p.SetCredits("u1", 1000, 0)
 	p.SetCredits("u2", 1, 0)
 	p.SetRandomSource(func(n int64) int64 { return 0 })
-	p.CooldownSoftForModel("u1", time.Minute, time.Now().Add(5*time.Minute), "glm-5.3", "6004")
+	p.CooldownSoftForModel("u1", time.Now().Add(5*time.Minute), "glm-5.3", "6004")
 	if got := p.PickExcludingForModel(nil, "glm-5.3"); got == nil || got.UID != "u2" {
 		t.Fatalf("glm-5.3 请求应跳过 u1, got %+v", got)
 	}
@@ -418,7 +362,7 @@ func TestModelCooldownsPickSkipsLimitedModel(t *testing.T) {
 func TestServableNowModelCooldownStillServable(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
-	p.CooldownSoftForModel("u1", time.Minute, time.Now().Add(5*time.Minute), "glm-5.3", "6004")
+	p.CooldownSoftForModel("u1", time.Now().Add(5*time.Minute), "glm-5.3", "6004")
 	if !p.ServableNow() {
 		t.Fatal("6004 模型冷却不锁账号，ServableNow 应 true")
 	}
@@ -454,7 +398,7 @@ func TestHealthyForModelAccountCooledWithModelCooldownStillBlocked(t *testing.T)
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	p.Cooldown("u1", CoolSoft, time.Hour, "429 rate limit")
-	p.CooldownSoftForModel("u1", time.Minute, time.Now().Add(5*time.Minute), "glm-5.3", "6004")
+	p.CooldownSoftForModel("u1", time.Now().Add(5*time.Minute), "glm-5.3", "6004")
 	p.mu.RLock()
 	e := p.byUID["u1"]
 	p.mu.RUnlock()
@@ -542,7 +486,7 @@ func TestHealthyForModelPriorityViaPick(t *testing.T) {
 	p.SetCredits("exempt", 50, 0)
 	p.SetRandomSource(func(n int64) int64 { return 0 }) // r=0 → 最高分 cooled
 	p.Cooldown("cooled", CoolSoft, time.Hour, "429")    // 全账号级冷却，无模型级记录
-	p.CooldownSoftForModel("exempt", time.Minute, time.Now().Add(5*time.Minute), "glm-5.3", "6004")
+	p.CooldownSoftForModel("exempt", time.Now().Add(5*time.Minute), "glm-5.3", "6004")
 
 	// 请求 other：cooled 被全账号冷却拦截（即使无模型独立冷却），exempt 模型豁免
 	// （6004 只锁 glm-5.3）→ 唯一候选 exempt。
@@ -565,7 +509,7 @@ func TestModelCooldownsPersist(t *testing.T) {
 	fp := dir + "/state.json"
 	p := New(fp)
 	p.Add(&auth.Auth{UID: "u1"})
-	p.CooldownSoftForModel("u1", time.Minute, time.Now().Add(5*time.Minute), "glm-5.3", "6004")
+	p.CooldownSoftForModel("u1", time.Now().Add(5*time.Minute), "glm-5.3", "6004")
 	p.Flush()
 	raw, err := os.ReadFile(fp)
 	if err != nil {
