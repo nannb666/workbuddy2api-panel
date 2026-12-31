@@ -373,7 +373,7 @@ let lastPackagesAt = 0;
 let expFetching = false;                       // 到期卡片并发标记（防重复打上游）
 const EXP_FRESH_MS = 2 * 60 * 1000;            // 缓存新鲜窗口：2 分钟内复用
 
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', modelquotas: '模型额度', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
 function go(v) {
   view = v;
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
@@ -384,6 +384,7 @@ function go(v) {
   if (v === 'proxies') loadProxies();
   if (v === 'logs') loadLogs();
   if (v === 'usage') loadUsage();
+  if (v === 'modelquotas') loadModelQuotas();
   if (v === 'packages') loadPackages();
   // 到期提醒卡片：默认可见，进页面即用 overview 快照渲染（零上游请求，随首页统计
   // 每轮刷新）。不再「打开账号池就打上游」——逐账号实时查在账号多时会卡死面板。
@@ -659,6 +660,7 @@ function renderAccounts(list) {
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>') +
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
+        '<button class="xs ghost" data-a="modelquota" data-u="' + esc(s.uid) + '" title="实时查询该号各模型的 24 小时剩余额度">模型额度</button>' +
         '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
         '<button class="xs ghost" data-a="sessions" data-u="' + esc(s.uid) + '" title="设备管理：查看登录设备，可踢掉非当前设备的旧设备">设备管理</button>' +
         (s.enterprise ? '' :
@@ -1453,6 +1455,8 @@ $('accBody').addEventListener('click', async ev => {
       openTasks(u);
     } else if (a === 'sessions') {
       openSessions(u);
+    } else if (a === 'modelquota') {
+      await openModelQuotaModal(u);
     } else if (a === 'remove') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/remove', { method: 'POST' });
       toast(r.file_error ? '已移除（凭证文件删除失败：' + r.file_error + '）' : '已移除', 'ok');
@@ -2087,18 +2091,31 @@ function reqCreditCell(e) {
   return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
 }
 
+// 剩余额度色阶：≤5% 红、≤20% 黄、其余绿（日志列/额度弹窗/模型额度页共用）。
+function quotaLevel(remain) {
+  const n = Number(remain);
+  if (!Number.isFinite(n) || n <= 5) return 'bad';
+  if (n <= 20) return 'warn';
+  return 'ok';
+}
+function quotaResetText(ts) {
+  if (!ts) return '';
+  const d = new Date(Number(ts) * 1000);
+  if (isNaN(d)) return '';
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
 // usage.quota.percent 是「该账号×该模型」24 小时滚动配额的已用百分比；
 // 这里显示用户要的剩余口径（100 - 已用）。quota_known=false 代表模型未返回 quota。
 function reqQuotaCell(e) {
   if (!e || !e.quota_known) return '<span class="muted">—</span>';
   const used = Math.max(0, Math.min(100, Math.round(Number(e.quota_percent || 0))));
   const remain = 100 - used;
+  const level = quotaLevel(remain);
+  const reset = quotaResetText(e.quota_reset_at);
   let sub = '已用 ' + used + '%';
-  if (e.quota_reset_at) {
-    const d = new Date(Number(e.quota_reset_at) * 1000);
-    if (!isNaN(d)) sub += ' · 重置 ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-  }
-  return '<span title="当前号此模型 24 小时配额">剩余 ' + remain + '%</span><div class="metric-sub">' + esc(sub) + '</div>';
+  if (reset) sub += ' · 重置 ' + reset;
+  return '<span class="quota-remain ' + level + '" title="当前号此模型 24 小时配额">剩余 ' + remain + '%</span><div class="metric-sub">' + esc(sub) + '</div>';
 }
 
 /* ── 请求事件（参考版 14 列大屏）────────────────────────────────────
@@ -4993,3 +5010,124 @@ if ($('btnExpFold')) {
   };
 }
 applyExpFold();
+
+/* ── 模型额度：号池「模型额度」按钮弹窗 + 侧边栏按账号页 ───────────── */
+let mqPageBusy = false;
+let mqModalUid = '';
+let mqModalSeq = 0;
+
+function mqRemain(m) {
+  const r = Number(m && m.remain_percent);
+  if (Number.isFinite(r)) return Math.max(0, Math.min(100, Math.round(r)));
+  const p = Number(m && m.percent);
+  return Number.isFinite(p) ? Math.max(0, Math.min(100, 100 - Math.round(p))) : 0;
+}
+function mqSortModels(list) {
+  return (list || []).slice().sort((a, b) => mqRemain(a) - mqRemain(b));
+}
+function mqModelRowHtml(m) {
+  const remain = mqRemain(m);
+  const used = Number.isFinite(Number(m.percent)) ? Math.max(0, Math.min(100, Math.round(Number(m.percent)))) : 100 - remain;
+  const level = quotaLevel(remain);
+  const reset = quotaResetText(m.reset_at);
+  return '<div class="mq-model">' +
+    '<div class="mq-model-top"><span class="mq-model-name" title="' + esc(m.model) + '">' + esc(m.model) + '</span>' +
+    '<span class="mq-remain ' + level + '">剩余 ' + remain + '%</span></div>' +
+    '<div class="mq-model-sub">已用 ' + used + '%' + (reset ? ' · 重置 ' + esc(reset) : '') + '</div>' +
+    '<div class="mq-bar ' + level + '"><i style="width:' + remain + '%"></i></div></div>';
+}
+function mqAccountMin(acc) {
+  if (!acc || !Array.isArray(acc.models) || !acc.models.length) return Infinity;
+  return Math.min(...acc.models.map(mqRemain));
+}
+function mqAccountCardHtml(acc) {
+  const list = mqSortModels(acc.models || []);
+  const min = mqAccountMin({ models: list });
+  const level = Number.isFinite(min) ? quotaLevel(min) : '';
+  let meta = '无模型配额';
+  if (acc.error) meta = '查询失败';
+  else if (list.length) meta = '最低剩余 ' + min + '%';
+  let body;
+  if (acc.error) body = '<div class="mq-empty">' + esc(acc.error) + '</div>';
+  else if (!list.length) body = '<div class="mq-empty">该号当前没有模型配额</div>';
+  else body = '<div class="mq-card-body">' + list.map(mqModelRowHtml).join('') + '</div>';
+  const state = acc.disabled ? '已禁用' : (acc.paused ? '已暂停' : '');
+  return '<div class="mq-card' + (level ? ' mq-' + level : '') + '">' +
+    '<div class="mq-card-head"><div class="mq-card-name">' + esc(acc.nickname || acc.uid) + '</div>' +
+    (state ? '<span class="tag warn">' + esc(state) + '</span>' : '') +
+    '<span class="grow"></span><span class="mq-card-meta">' + esc(meta) + '</span></div>' + body + '</div>';
+}
+function mqTimeText(sec) {
+  const n = Number(sec);
+  return n > 0 ? fmtLocalDateTime(n * 1000) : '—';
+}
+
+async function loadModelQuotas() {
+  if (mqPageBusy) return;
+  mqPageBusy = true;
+  $('mqPageNote').textContent = '实时查询中…';
+  $('mqCards').innerHTML = '<div class="mq-empty">正在实时查询全部账号的模型额度…</div>';
+  $('mqAlerts').hidden = true;
+  try {
+    const d = await api('model_quotas');
+    const accounts = d.accounts || [];
+    const alerts = [];
+    accounts.forEach(a => (a.models || []).forEach(m => {
+      const remain = mqRemain(m);
+      if (remain <= 20) alerts.push({ account: a.nickname || a.uid, model: m.model, remain: remain });
+    }));
+    alerts.sort((x, y) => x.remain - y.remain);
+    $('mqAlerts').hidden = !alerts.length;
+    $('mqAlerts').innerHTML = alerts.length ? '<b>低额度告警</b>：' + alerts.map(x =>
+      '<span class="mq-alert-chip"><span class="' + quotaLevel(x.remain) + '">' + esc(x.account) + ' · ' + esc(x.model) +
+      ' 剩余 ' + x.remain + '%</span></span>').join('') : '';
+    accounts.sort((a, b) => {
+      const ka = a.error ? 1000 : (a.models && a.models.length ? Math.min(...a.models.map(mqRemain)) : 500);
+      const kb = b.error ? 1000 : (b.models && b.models.length ? Math.min(...b.models.map(mqRemain)) : 500);
+      return ka - kb;
+    });
+    $('mqCards').innerHTML = accounts.length ? accounts.map(mqAccountCardHtml).join('') : '<div class="mq-empty">没有账号</div>';
+    $('mqPageNote').textContent = accounts.length + ' 个账号 · ' + (alerts.length ? alerts.length + ' 条低额度告警 · ' : '') + '实时 ' + mqTimeText(d.checked_at);
+  } catch (e) {
+    $('mqPageNote').textContent = '查询失败：' + e.message;
+    $('mqCards').innerHTML = '<div class="mq-empty">查询失败：' + esc(e.message) + '</div>';
+  } finally {
+    mqPageBusy = false;
+  }
+}
+
+function mqFindAccount(uid) {
+  return ((overviewData && overviewData.accounts) || []).find(a => a.uid === uid) || null;
+}
+
+async function openModelQuotaModal(uid) {
+  mqModalUid = uid;
+  const seq = ++mqModalSeq;
+  const acc = mqFindAccount(uid);
+  $('mqTitle').textContent = '· ' + (acc && acc.nickname ? acc.nickname : uid.slice(0, 8));
+  $('mqHint').textContent = '当前号此模型 24 小时滚动配额 · 实时查询中…（不缓存）';
+  $('mqBody').innerHTML = '<div class="mq-empty">正在向官方 rate-limit/progress 实时查询…</div>';
+  $('mqFootNote').textContent = '';
+  $('mqVeil').classList.add('on');
+  try {
+    const d = await api('accounts/' + encodeURIComponent(uid) + '/model_quota');
+    if (seq !== mqModalSeq) return;
+    $('mqTitle').textContent = '· ' + (d.nickname || (acc && acc.nickname) || uid.slice(0, 8));
+    $('mqHint').textContent = '当前号此模型 24 小时滚动配额 · 每次打开实时查询（不缓存）';
+    $('mqBody').innerHTML = mqAccountCardHtml({ uid: uid, nickname: d.nickname || (acc && acc.nickname) || uid, models: d.models || [] });
+    $('mqFootNote').textContent = '实时查询 · ' + mqTimeText(d.checked_at);
+  } catch (e) {
+    if (seq !== mqModalSeq) return;
+    $('mqHint').textContent = '当前号此模型 24 小时滚动配额';
+    $('mqBody').innerHTML = '<div class="mq-empty">查询失败：' + esc(e.message) + '</div>';
+  }
+}
+function closeModelQuotaModal() {
+  mqModalSeq++;
+  $('mqVeil').classList.remove('on');
+}
+
+if ($('btnMqRefresh')) $('btnMqRefresh').onclick = () => loadModelQuotas();
+if ($('btnMqReload')) $('btnMqReload').onclick = () => { if (mqModalUid) openModelQuotaModal(mqModalUid); };
+if ($('btnMqClose')) $('btnMqClose').onclick = closeModelQuotaModal;
+if ($('mqVeil')) $('mqVeil').addEventListener('click', ev => { if (ev.target === $('mqVeil')) closeModelQuotaModal(); });

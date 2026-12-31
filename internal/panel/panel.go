@@ -296,6 +296,8 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/resume", p.withAuth(p.accountResume))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/checkin", p.withAuth(p.accountCheckin))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/balance", p.withAuth(p.accountBalance))
+	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/model_quota", p.withAuth(p.accountModelQuota))
+	p.mux.HandleFunc("GET /panel/api/model_quotas", p.withAuth(p.modelQuotas))
 	p.mux.HandleFunc("GET /panel/api/accounts/{uid}/sessions", p.withAuth(p.accountSessions))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/sessions/revoke", p.withAuth(p.accountSessionRevoke))
 	p.mux.HandleFunc("POST /panel/api/accounts/{uid}/sessions/revoke_others", p.withAuth(p.accountSessionRevokeOthers))
