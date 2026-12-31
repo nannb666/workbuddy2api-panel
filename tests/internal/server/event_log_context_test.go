@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,5 +39,58 @@ func TestRequestEventRecordsContextByDefault(t *testing.T) {
 	}
 	if e.ReasoningEffortRequested != "high" {
 		t.Fatalf("reasoning_effort_requested=%q want high", e.ReasoningEffortRequested)
+	}
+}
+
+// archiveContext 的 O(n) 快路径：大消息数组只留最近、结果不超过 16KB。
+func TestArchiveContextKeepsNewestTailUnderLimit(t *testing.T) {
+	msgs := make([]any, 400)
+	for i := 0; i < len(msgs); i++ {
+		msgs[i] = map[string]any{
+			"role":    "user",
+			"content": fmt.Sprintf("msg-%03d-", i) + strings.Repeat("上下文", 200),
+		}
+	}
+	body, err := json.Marshal(map[string]any{"messages": msgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := archiveContext(body)
+	if len(got) == 0 || len(got) > contextMaxBytes {
+		t.Fatalf("archiveContext len=%d want 1..%d", len(got), contextMaxBytes)
+	}
+	var out struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(got, &out); err != nil {
+		t.Fatalf("invalid context json: %v", err)
+	}
+	if len(out.Messages) == 0 {
+		t.Fatal("no messages kept")
+	}
+	if !strings.Contains(out.Messages[len(out.Messages)-1].Content, "msg-399-") {
+		t.Fatalf("newest message not kept: %q", out.Messages[len(out.Messages)-1].Content[:20])
+	}
+	if strings.Contains(out.Messages[0].Content, "msg-000-") {
+		t.Fatal("oldest message should have been dropped")
+	}
+}
+
+// 小上下文必须原样保留 messages/system。
+func TestArchiveContextKeepsSmallContext(t *testing.T) {
+	body := []byte(`{"system":"sys","messages":[{"role":"user","content":"hi"}],"prompt":"p"}`)
+	got := archiveContext(body)
+	var out struct {
+		System   string `json:"system"`
+		Prompt   string `json:"prompt"`
+		Messages []any  `json:"messages"`
+	}
+	if err := json.Unmarshal(got, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.System != "sys" || out.Prompt != "p" || len(out.Messages) != 1 {
+		t.Fatalf("small context changed: %s", got)
 	}
 }

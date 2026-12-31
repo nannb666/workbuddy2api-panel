@@ -3,6 +3,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -859,9 +860,84 @@ func (c *cacheMissSignal) noteCacheTokens(model string, prompt, hit, miss int64)
 // contextMaxBytes 单个事件上下文上限（丢最旧轮次收敛，不截半个 JSON）。
 const contextMaxBytes = 16 << 10
 
+// contextSnapshot 是请求上下文事件里截取的字段；用 RawMessage 保留原 JSON，
+// 避免把整份 messages 解码成 any（消息多时旧实现会反复 Marshal，O(n²)）。
+type contextSnapshot struct {
+	System   json.RawMessage   `json:"system,omitempty"`
+	Prompt   json.RawMessage   `json:"prompt,omitempty"`
+	Messages []json.RawMessage `json:"messages,omitempty"`
+}
+
+func contextRawPresent(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
+}
+
 // archiveContext 从入站请求体抽取会话上下文（system + messages / prompt），
-// 供请求事件日志展开。超限时丢最旧消息，仍超则截断单条 content。
+// 供请求事件日志展开。先用 O(n) 的 RawMessage 路径：只把 body 解一遍为
+// []json.RawMessage，从尾部按字节预算保留最近消息，不再对整份消息反复 Marshal。
+// 极端结构（单条超大消息/system 本身超限）回落到旧实现做原语义的截断。
 func archiveContext(body []byte) json.RawMessage {
+	var in struct {
+		System   json.RawMessage   `json:"system"`
+		Messages []json.RawMessage `json:"messages"`
+		Prompt   json.RawMessage   `json:"prompt"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return nil
+	}
+	if !contextRawPresent(in.System) {
+		in.System = nil
+	}
+	if !contextRawPresent(in.Prompt) {
+		in.Prompt = nil
+	}
+	if in.System == nil && in.Prompt == nil && len(in.Messages) == 0 {
+		return nil
+	}
+
+	base, err := json.Marshal(contextSnapshot{System: in.System, Prompt: in.Prompt})
+	if err != nil {
+		return archiveContextFallback(body)
+	}
+	if len(in.Messages) == 0 {
+		if len(base) <= contextMaxBytes {
+			return base
+		}
+		return archiveContextFallback(body)
+	}
+
+	// 64 字节留给 "messages":[]、逗号和结构余量；实际 Marshal 后再兜底一次。
+	budget := contextMaxBytes - len(base) - 64
+	used := 0
+	start := len(in.Messages)
+	for i := len(in.Messages) - 1; i >= 0; i-- {
+		cost := len(in.Messages[i]) + 1
+		if used+cost > budget {
+			break
+		}
+		used += cost
+		start = i
+	}
+
+	if start < len(in.Messages) {
+		out := contextSnapshot{System: in.System, Prompt: in.Prompt, Messages: in.Messages[start:]}
+		b, merr := json.Marshal(out)
+		for merr == nil && len(b) > contextMaxBytes && start < len(in.Messages) {
+			start++
+			out.Messages = in.Messages[start:]
+			b, merr = json.Marshal(out)
+		}
+		if merr == nil && len(b) <= contextMaxBytes && len(out.Messages) > 0 {
+			return b
+		}
+	}
+	return archiveContextFallback(body)
+}
+
+// archiveContextFallback 是原 O(n²) 实现，只用于单条超大消息/system/prompt
+// 超限等极端形态（保留原有截断语义）。
+func archiveContextFallback(body []byte) json.RawMessage {
 	var in struct {
 		System   any   `json:"system"`
 		Messages []any `json:"messages"`
