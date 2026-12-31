@@ -2082,11 +2082,12 @@ function reqTokenCell(e) {
 
 function reqCreditCell(e) {
   if (!e || !e.credit_known) return '<span class="muted">—</span>';
-  const v = Number(e.credit);
+  // Go 的 float64 omitempty 会把 0 积分省略；credit_known=true 时缺字段就是实测 0。
+  const v = e.credit == null ? 0 : Number(e.credit);
   return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
 }
 
-/* ── 请求事件（参考版 13 列大屏）────────────────────────────────────
+/* ── 请求事件（参考版 14 列大屏）────────────────────────────────────
    桌面 13 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
    由 .event-tbl-wrap 内部左右滑动。 */
 function populateEventFilterOptions(list) {
@@ -2131,7 +2132,7 @@ function renderEventTable() {
   if ($('eventBadge')) $('eventBadge').textContent = '共 ' + filtered.length + ' 条事件';
   eventRows = filtered;
   if (!filtered.length) {
-    tb.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
+    tb.innerHTML = '<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
     return;
   }
   tb.innerHTML = filtered.map((e, i) => {
@@ -2166,7 +2167,7 @@ function renderEventTable() {
     const thinkTok = e.reasoning_tokens > 0 ? ('<span class="tok-think" title="思考 Token">🧠 ' + formatEventNum(e.reasoning_tokens) + '</span>') : '';
     let creditTag = '';
     if (e && e.credit_known) {
-      const cv = Number(e.credit);
+      const cv = e.credit == null ? 0 : Number(e.credit);
       if (Number.isFinite(cv)) creditTag = '<span class="tok-credit" title="实测积分">' + esc(trimFixed(cv.toFixed(2))) + ' 积分</span>';
     }
     const cHit = e.cache_hit_tokens || 0, cMiss = e.cache_miss_tokens || 0, cTot = cHit + cMiss;
@@ -2184,6 +2185,7 @@ function renderEventTable() {
       '<td><div class="metric-main">' + esc(durSec) + '</div><div class="metric-sub">' + esc(ttfbSec) + '</div></td>' +
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
+      '<td class="num" title="实测消耗积分">' + reqCreditCell(e) + '</td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
       '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +
