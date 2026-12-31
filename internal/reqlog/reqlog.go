@@ -86,6 +86,12 @@ type Event struct {
 	TotalTokens        int64     `json:"total_tokens,omitempty"`
 	Credit             float64   `json:"credit,omitempty"`
 	HasCredit          bool      `json:"credit_known"`
+	// QuotaPercent 该账号×该模型的 24 小时滚动配额已用百分比（usage.quota.percent）。
+	// QuotaKnown=false 表示本次响应未带 quota（该模型无配额/付费模型等），不能当 0%。
+	QuotaKnown   bool   `json:"quota_known"`
+	QuotaPercent int    `json:"quota_percent,omitempty"`
+	QuotaResetAt int64  `json:"quota_reset_at,omitempty"`
+	QuotaModel   string `json:"quota_model,omitempty"`
 	// CacheHitTokens / CacheMissTokens 上游前缀缓存命中/未命中 token（issue #92）。
 	// 上游未回该维度时两者皆零值省略；hit=0 + miss>0 即整段未命中。
 	CacheHitTokens  int64  `json:"cache_hit_tokens,omitempty"`

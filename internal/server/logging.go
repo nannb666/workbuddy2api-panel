@@ -82,6 +82,11 @@ type chatStat struct {
 	cacheHit  int64
 	cacheMiss int64
 	hasCache  bool
+	// 模型配额（usage.quota）：该账号×该模型 24h 滚动窗口的已用百分比与重置时间。
+	quotaPercent int
+	quotaResetAt int64
+	quotaModel   string
+	hasQuota     bool
 
 	// 调用来源（客户端 IP / User-Agent）。空 = 未采集（logging.request_client_info
 	// 关闭，或非 chat 路径），展示层一律以 "-" 兜底。
@@ -147,6 +152,11 @@ type chatStatsReader struct {
 	// completion_tokens_details.reasoning_tokens），取到哪个用哪个。
 	thinkTokens int
 	hasThink    bool
+	// 上游 usage.quota：该账号×该模型的 24h 滚动配额（已用百分比 / 重置时间）。
+	quotaPercent int
+	quotaResetAt int64
+	quotaModel   string
+	hasQuota     bool
 	// issue #44 观测：本流是否出现过非空 delta.tool_calls、最后一个 finish_reason。
 	sawToolCalls bool
 	finishReason string
@@ -215,6 +225,11 @@ func (s *chatStatsReader) parseSSELine(line string) {
 			CompletionTokensDetails  *struct {
 				ReasoningTokens *int `json:"reasoning_tokens"`
 			} `json:"completion_tokens_details"`
+			Quota *struct {
+				Model   string          `json:"model"`
+				Percent *int            `json:"percent"`
+				ResetAt json.RawMessage `json:"reset_at"`
+			} `json:"quota"`
 		} `json:"usage"`
 	}
 	if json.Unmarshal([]byte(payload), &chunk) != nil {
@@ -264,6 +279,12 @@ func (s *chatStatsReader) parseSSELine(line string) {
 	} else if d := chunk.Usage.CompletionTokensDetails; d != nil && d.ReasoningTokens != nil {
 		s.hasThink = true
 		s.thinkTokens = *d.ReasoningTokens
+	}
+	if q := chunk.Usage.Quota; q != nil && q.Percent != nil {
+		s.hasQuota = true
+		s.quotaPercent = *q.Percent
+		s.quotaModel = q.Model
+		s.quotaResetAt = parseQuotaResetAt(q.ResetAt)
 	}
 }
 
@@ -455,6 +476,52 @@ func usageInt(v any) (int, bool) {
 	}
 }
 
+// quotaResetAny 把 quota.reset_at 的字符串/数字统一成 Unix 秒。
+func quotaResetAny(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case json.Number:
+		i, err := n.Int64()
+		if err == nil {
+			return i
+		}
+	case string:
+		var out int64
+		if _, err := fmt.Sscanf(strings.TrimSpace(n), "%d", &out); err == nil {
+			return out
+		}
+	}
+	return 0
+}
+
+// parseQuotaResetAt 解析流式 chunk 里 json.RawMessage 形态的 reset_at。
+func parseQuotaResetAt(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return 0
+	}
+	return quotaResetAny(v)
+}
+
+// usageQuotaFromMap 从非流式 usage 里取 quota.percent / reset_at / model。
+// 该字段只在部分模型（如 deepseek-v4.1-flash、hy4.1-flash）出现；无 quota 时 ok=false。
+func usageQuotaFromMap(usage map[string]any) (percent int, resetAt int64, model string, ok bool) {
+	q, _ := usage["quota"].(map[string]any)
+	if q == nil {
+		return 0, 0, "", false
+	}
+	p, has := usageInt(q["percent"])
+	if !has {
+		return 0, 0, "", false
+	}
+	model, _ = q["model"].(string)
+	return p, quotaResetAny(q["reset_at"]), model, true
+}
+
 // thinkingTokensFromUsage 从非流式 usage 里取思考 token：顶层
 // completion_thinking_tokens 优先，其次 completion_tokens_details.reasoning_tokens。
 func thinkingTokensFromUsage(resp map[string]any) (int, bool) {
@@ -643,6 +710,10 @@ func (t *requestTrace) event(status int) reqlog.Event {
 		}
 		e.ToolsDeclared = s.toolsDeclared
 		e.ToolCalls = s.toolCalls
+		e.QuotaKnown = s.hasQuota
+		e.QuotaPercent = s.quotaPercent
+		e.QuotaResetAt = s.quotaResetAt
+		e.QuotaModel = s.quotaModel
 	}
 	e.ClientIP = t.clientIP
 	e.UserAgent = t.userAgent

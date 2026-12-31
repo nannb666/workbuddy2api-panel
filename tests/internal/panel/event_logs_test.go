@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// 请求事件大屏的静态契约：独立 `.event-table` 14 列，不能用旧的 #reqBody 10 列表。
+// 请求事件大屏的静态契约：独立 `.event-table` 15 列，不能用旧的 #reqBody 10 列表。
 func TestEventLogsMarkup(t *testing.T) {
 	p := newTestPanel()
 	rec := httptest.NewRecorder()
@@ -36,11 +36,14 @@ func TestEventLogsMarkup(t *testing.T) {
 		t.Fatal("event-table closing tag not found")
 	}
 	block := body[start : start+end]
-	if n := strings.Count(block, "<th "); n != 14 {
-		t.Errorf("event-table th count = %d, want 14", n)
+	if n := strings.Count(block, "<th "); n != 15 {
+		t.Errorf("event-table th count = %d, want 15", n)
 	}
 	if !strings.Contains(block, "积分") {
 		t.Error("event-table missing 积分 column")
+	}
+	if !strings.Contains(block, "当前号此模型剩余") {
+		t.Error("event-table missing 当前号此模型剩余 column")
 	}
 }
 

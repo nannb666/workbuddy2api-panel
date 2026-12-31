@@ -1730,6 +1730,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if stats.SawToolCalls() {
 				st.toolCalls = 1
 			}
+			if stats.hasQuota {
+				st.hasQuota = true
+				st.quotaPercent = stats.quotaPercent
+				st.quotaResetAt = stats.quotaResetAt
+				st.quotaModel = stats.quotaModel
+			}
 			rc.Close()
 			return
 		}
@@ -1758,6 +1764,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		if usage, ok := resp["usage"].(map[string]any); ok {
 			if hit, miss, okC := cacheTokensFromUsage(usage); okC {
 				st.cacheHit, st.cacheMiss, st.hasCache = hit, miss, true
+			}
+			if qp, qra, qm, okQ := usageQuotaFromMap(usage); okQ {
+				st.hasQuota = true
+				st.quotaPercent = qp
+				st.quotaResetAt = qra
+				st.quotaModel = qm
 			}
 		}
 		recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)

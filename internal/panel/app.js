@@ -2087,8 +2087,22 @@ function reqCreditCell(e) {
   return Number.isFinite(v) ? trimFixed(v.toFixed(2)) : '<span class="muted">—</span>';
 }
 
-/* ── 请求事件（参考版 14 列大屏）────────────────────────────────────
-   桌面 13 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
+// usage.quota.percent 是「该账号×该模型」24 小时滚动配额的已用百分比；
+// 这里显示用户要的剩余口径（100 - 已用）。quota_known=false 代表模型未返回 quota。
+function reqQuotaCell(e) {
+  if (!e || !e.quota_known) return '<span class="muted">—</span>';
+  const used = Math.max(0, Math.min(100, Math.round(Number(e.quota_percent || 0))));
+  const remain = 100 - used;
+  let sub = '已用 ' + used + '%';
+  if (e.quota_reset_at) {
+    const d = new Date(Number(e.quota_reset_at) * 1000);
+    if (!isNaN(d)) sub += ' · 重置 ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  return '<span title="当前号此模型 24 小时配额">剩余 ' + remain + '%</span><div class="metric-sub">' + esc(sub) + '</div>';
+}
+
+/* ── 请求事件（参考版 15 列大屏）────────────────────────────────────
+   桌面 15 列全展示；窄屏不卡片化（当前 mobile.css 的 .acc 规则不命中 .event-table），
    由 .event-tbl-wrap 内部左右滑动。 */
 function populateEventFilterOptions(list) {
   const modelSel = $('eventFilterModel');
@@ -2132,7 +2146,7 @@ function renderEventTable() {
   if ($('eventBadge')) $('eventBadge').textContent = '共 ' + filtered.length + ' 条事件';
   eventRows = filtered;
   if (!filtered.length) {
-    tb.innerHTML = '<tr><td colspan="14" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
+    tb.innerHTML = '<tr><td colspan="15" style="text-align:center;padding:30px;color:var(--ink-3)">没有符合筛选条件的请求事件</td></tr>';
     return;
   }
   tb.innerHTML = filtered.map((e, i) => {
@@ -2186,6 +2200,7 @@ function renderEventTable() {
       '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="num" title="实测消耗积分">' + reqCreditCell(e) + '</td>' +
+      '<td class="quota-cell">' + reqQuotaCell(e) + '</td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +
       '<td><span class="executor-name">' + esc(exec) + '</span></td>' +
       '<td><code class="ip-mono">' + esc(ip) + '</code></td>' +

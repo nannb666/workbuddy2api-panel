@@ -94,3 +94,42 @@ func TestArchiveContextKeepsSmallContext(t *testing.T) {
 		t.Fatalf("small context changed: %s", got)
 	}
 }
+
+func TestRequestEventRecordsModelQuota(t *testing.T) {
+	sse := `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":44,"completion_tokens":27,"total_tokens":71,"quota":{"model":"deepseek-v4.1-flash","percent":26,"reset_at":"1798781176","shared_models":[]}}}
+
+data: [DONE]
+
+`
+	up := newFakeUpstream(t, func(string) (int, string, bool) { return 200, sse, true })
+	reqLog := reqlog.New(reqlog.Config{})
+	h := NewHandler(Config{
+		Pool:       testPoolWith(&auth.Auth{UID: "u-quota", AccessToken: "at1", ExpiresAt: 9999999999}),
+		Upstream:   up,
+		RequestLog: reqLog,
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"deepseek-v4.1-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)))
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
+	}
+	e := reqLog.Snapshot().Recent[0]
+	if !e.QuotaKnown || e.QuotaPercent != 26 || e.QuotaResetAt != 1798781176 || e.QuotaModel != "deepseek-v4.1-flash" {
+		t.Fatalf("quota fields = known:%v percent:%d reset:%d model:%q", e.QuotaKnown, e.QuotaPercent, e.QuotaResetAt, e.QuotaModel)
+	}
+}
+
+func TestUsageQuotaFromMap(t *testing.T) {
+	p, reset, model, ok := usageQuotaFromMap(map[string]any{"quota": map[string]any{
+		"model": "deepseek-v4.1-flash", "percent": float64(26), "reset_at": "1798781176",
+	}})
+	if !ok || p != 26 || reset != 1798781176 || model != "deepseek-v4.1-flash" {
+		t.Fatalf("usageQuotaFromMap = %d %d %q %v", p, reset, model, ok)
+	}
+	if _, _, _, ok := usageQuotaFromMap(map[string]any{}); ok {
+		t.Fatal("missing quota should be not ok")
+	}
+}
