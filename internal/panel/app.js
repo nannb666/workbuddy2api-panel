@@ -5040,6 +5040,11 @@ function mqAccountMin(acc) {
   if (!acc || !Array.isArray(acc.models) || !acc.models.length) return Infinity;
   return Math.min(...acc.models.map(mqRemain));
 }
+function mqErrText(msg) {
+  const s = String(msg || '');
+  if (/401|unauthorized|authorization required/i.test(s)) return '401 未授权，需要重新登录';
+  return s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || '查询失败';
+}
 function mqAccountCardHtml(acc) {
   const list = mqSortModels(acc.models || []);
   const min = mqAccountMin({ models: list });
@@ -5048,7 +5053,7 @@ function mqAccountCardHtml(acc) {
   if (acc.error) meta = '查询失败';
   else if (list.length) meta = '最低剩余 ' + min + '%';
   let body;
-  if (acc.error) body = '<div class="mq-empty">' + esc(acc.error) + '</div>';
+  if (acc.error) body = '<div class="mq-empty">' + esc(mqErrText(acc.error)) + '</div>';
   else if (!list.length) body = '<div class="mq-empty">该号当前没有模型配额</div>';
   else body = '<div class="mq-card-body">' + list.map(mqModelRowHtml).join('') + '</div>';
   const state = acc.disabled ? '已禁用' : (acc.paused ? '已暂停' : '');
@@ -5089,8 +5094,8 @@ async function loadModelQuotas() {
     $('mqCards').innerHTML = accounts.length ? accounts.map(mqAccountCardHtml).join('') : '<div class="mq-empty">没有账号</div>';
     $('mqPageNote').textContent = accounts.length + ' 个账号 · ' + (alerts.length ? alerts.length + ' 条低额度告警 · ' : '') + '实时 ' + mqTimeText(d.checked_at);
   } catch (e) {
-    $('mqPageNote').textContent = '查询失败：' + e.message;
-    $('mqCards').innerHTML = '<div class="mq-empty">查询失败：' + esc(e.message) + '</div>';
+    $('mqPageNote').textContent = '查询失败：' + mqErrText(e.message);
+    $('mqCards').innerHTML = '<div class="mq-empty">查询失败：' + esc(mqErrText(e.message)) + '</div>';
   } finally {
     mqPageBusy = false;
   }
@@ -5119,7 +5124,7 @@ async function openModelQuotaModal(uid) {
   } catch (e) {
     if (seq !== mqModalSeq) return;
     $('mqHint').textContent = '当前号此模型 24 小时滚动配额';
-    $('mqBody').innerHTML = '<div class="mq-empty">查询失败：' + esc(e.message) + '</div>';
+    $('mqBody').innerHTML = '<div class="mq-empty">查询失败：' + esc(mqErrText(e.message)) + '</div>';
   }
 }
 function closeModelQuotaModal() {
