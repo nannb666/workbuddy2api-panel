@@ -2188,9 +2188,10 @@ function renderEventTable() {
     const durSec = ((e.duration_ms || 0) / 1000).toFixed(1) + 's';
     const ttfbSec = e.ttfb_ms ? '首字延迟 ' + ((e.ttfb_ms) / 1000).toFixed(1) + 's' : '-';
     let tpsStr = '-';
-    if (e.completion_tokens > 0) {
-      const genMs = Math.max(100, (e.duration_ms || 0) - (e.ttfb_ms || 0));
-      tpsStr = ((e.completion_tokens / genMs) * 1000).toFixed(1) + ' t/s';
+    // 对齐 sub2api：单次输出 TPS = 输出 Token ÷ 总耗时（含首字等待）。
+    const tpsDurMs = Number(e.duration_ms || 0);
+    if (e.completion_tokens > 0 && tpsDurMs > 0) {
+      tpsStr = ((e.completion_tokens / tpsDurMs) * 1000).toFixed(1) + ' tok/s';
     }
     const totTok = formatEventNum(e.total_tokens || 0);
     const pTok = formatEventNum(e.prompt_tokens || 0);
@@ -2214,7 +2215,7 @@ function renderEventTable() {
       '<td>' + resTag + '</td>' +
       '<td><span class="req-tag">' + esc(reqProto) + '</span><div class="req-path-sub">' + esc(reqPath) + '</div></td>' +
       '<td><div class="metric-main">' + esc(durSec) + '</div><div class="metric-sub">' + esc(ttfbSec) + '</div></td>' +
-      '<td><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
+      '<td title="输出 Token ÷ 总耗时（含首字等待）· 输出 Token 可能包含推理 Token"><div class="metric-main">' + esc(tpsStr) + '</div></td>' +
       '<td class="token-cell"><div class="tok-total">' + esc(totTok) + creditTag + '</div><div class="token-breakdown"><div class="token-breakdown-row"><span class="tok-in">↑ ' + esc(pTok) + '</span></div><div class="token-breakdown-row"><span class="tok-out">↓ ' + esc(cTok) + '</span> ' + thinkTok + '</div></div></td>' +
       '<td class="quota-cell">' + reqQuotaCell(e) + '</td>' +
       '<td class="cache-cell"><div class="cache-rate">' + esc(cRate) + '</div><div class="cache-breakdown"><div><span class="cache-hit">命中 ' + esc(formatEventNum(cHit)) + '</span></div><div><span class="cache-miss">未命中 ' + esc(formatEventNum(cMiss)) + '</span></div></div></td>' +

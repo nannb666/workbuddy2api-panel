@@ -903,6 +903,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	st.toolsDeclared = len(declaredTools)
 	if tr := requestTraceFrom(r); tr != nil {
 		tr.stat = st
+		// 统一计时起点：requestTrace.start 在 ServeHTTP 入口（readBody + archiveContext
+		// 之前），这样 duration_ms 与 ttfb_ms 同一起点，首字延迟不再少算预处理耗时。
+		st.start = tr.start
 		// 来源在 ServeHTTP 入口采集（此时才知道开关与请求头），此处转交给统计对象，
 		// 让 stdout 流水行与归档事件共用同一份来源值，两处不会漂移。
 		st.clientIP, st.userAgent = tr.clientIP, tr.userAgent
@@ -1057,10 +1060,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// ttfb 首 token 等待（仅流式有观测；非流式传 0 = 无观测，速率不扣减）。
-	// 显式入参而不是读 st.ttfb：后者在流式分支里是**调用之后**才赋值的，
-	// 靠顺序传递会让将来重排代码时静默把速率算回旧的错口径。
-	recordAttempt := func(uid string, delta pool.TokenUsageDelta, credit float64, hasCredit bool, started time.Time, ttfb time.Duration) {
+	recordAttempt := func(uid string, delta pool.TokenUsageDelta, credit float64, hasCredit bool, started time.Time) {
 		st.attempts++
 		if delta.HasPromptTokens {
 			st.promptTokens = delta.PromptTokens
@@ -1086,10 +1086,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		delta.LatencyMs = latencyMs
 
 		// HasCompletionTokens 是「本次有没有 token 观测」的独立判断，与速率怎么算
-		// 无关，所以留在调用点；速率本身的边界（TTFB 缺失/超界）收在 tokensPerSecond。
+		// 无关，所以留在调用点；速率本身的边界收在 tokensPerSecond。
 		if delta.HasCompletionTokens {
 			if tps, ok := tokensPerSecond(delta.CompletionTokens,
-				time.Duration(latencyMs)*time.Millisecond, ttfb); ok {
+				time.Duration(latencyMs)*time.Millisecond); ok {
 				delta.HasTokensPerSecond = true
 				delta.TokensPerSecond = tps
 			}
@@ -1406,7 +1406,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 代理连接/认证失败归因出口，不处罚账号；固定出口由代理池自行
 				// 记录被动失败，随机出口下一轮可换节点。WAF 屏蔽期则是明确的
 				// 出口级停止信号，不再轮账号撞同一出口。
-				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 				st.status = http.StatusServiceUnavailable
 				lastErr = terr
 				fail(acct.UID)
@@ -1432,7 +1432,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// **客户端仍在但 ctx 被取消**——那只能是我们自己的空闲看门狗掐的流，
 			// 也就是上游停滞。客户端主动断连时 r.Context() 已取消，走下面的抖动分支。
 			if isUpstreamTimeout(terr, r.Context().Err() != nil) {
-				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 				st.status = http.StatusServiceUnavailable
 				lastErr = fmt.Errorf("%w: %v", errUpstreamTimeout, terr)
 				log.Printf("WARN: [server] upstream timeout acct=%s: %v (rotation stopped, account not penalized)",
@@ -1443,7 +1443,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 连败兜底（issue #114）：喂连败计数——连不上上游是「不知道原因的失败」，
 			// 连败 N 次临时出池，单次/偶发不罚（NoteFailures 内部达阈才动作）。
 			// 上游 client 已打 transport error 日志。
-			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 			st.status = http.StatusServiceUnavailable
 			lastErr = terr
 			h.cfg.Pool.NoteFailures(acct.UID)
@@ -1454,7 +1454,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if status >= 400 {
-			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 			st.status = status
 			var kind upstream.ErrKind
 			if uerr != nil {
@@ -1700,7 +1700,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			if hit, miss, ok := stats.CacheTokens(); ok {
 				st.cacheHit, st.cacheMiss, st.hasCache = hit, miss, true
 			}
-			recordAttempt(acct.UID, stats.Usage(), credit, hasCredit, attemptStarted, stats.TTFB())
+			recordAttempt(acct.UID, stats.Usage(), credit, hasCredit, attemptStarted)
 			// WARN 信号放 recordAttempt 之后：st.promptTokens 此时才是本次的观测值。
 			if st.hasCache {
 				cacheMissWarn.noteCacheTokens(bareModel, st.promptTokens, st.cacheHit, st.cacheMiss)
@@ -1742,7 +1742,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		resp, err := upstream.Aggregate(rc)
 		rc.Close()
 		if err != nil {
-			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted, 0)
+			recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 			// 上游流解析失败：客户端还没看到任何输出，回 502 并告知原因。
 			writeOpenAIError(w, http.StatusBadGateway, "upstream_parse", err.Error())
 			st.status = http.StatusBadGateway
@@ -1772,7 +1772,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.quotaModel = qm
 			}
 		}
-		recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted, 0)
+		recordAttempt(acct.UID, usageDeltaFromResponse(resp), credit, hasCredit, attemptStarted)
 		if st.hasCache {
 			cacheMissWarn.noteCacheTokens(bareModel, st.promptTokens, st.cacheHit, st.cacheMiss)
 		}
@@ -1894,47 +1894,21 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	st.outcome = reqlog.OutcomeHTTPError
 }
 
-// tokensPerSecond 计算吐字速率（token/s），返回 (速率, 是否有意义)。
+// tokensPerSecond 计算单次请求的平均输出 TPS（token/s），返回 (速率, 是否有意义)。
 //
-// 分母用「生成耗时」= 端到端耗时 - 首 token 等待（TTFB），不是端到端耗时。
+// 对齐 sub2api 的 output_tps 口径：output_tokens × 1000 / duration_ms，
+// 分母是端到端总耗时（含首字等待），不扣 TTFB；首字等待单独由 ttfb 字段展示。
+// 输出 token 使用上游 usage.completion_tokens，可能包含 reasoning token，
+// 与 sub2api 的「输出 Token 可能包含推理 Token」口径一致。
 //
-// 为什么要减：不减的话，首 token 等待越长、报告速率被压得越低。同一模型换个
-// 上游或网络，TTFB 从 0.3s 涨到 2s，速率能凭空掉一半——读起来像"模型变慢了"，
-// 其实只是排队久了。issue #34 报的正是这个，维护者也确认「速率计算时并没有减去
-// 首token到达时间」。
-//
-// ttfb<=0 表示没有观测：非流式回复天然没有「首个 data 帧」（日志里那一列记的是
-// "-"）。此时不猜、不扣——凭空假定一个 TTFB 会把分母推向零、把速率抬成虚高，
-// 比不扣更糟。只有真测到才扣。
-//
-// 同理，ttfb 不小于总耗时时（时钟粒度、或 TTFB 落在计时终点之后）退回端到端耗时，
-// 避免零/负分母。token 数为负哨兵值（-1 = 观测缺失）时返回 false。
-//
-// 扣除后不足 minGenWindow 也退回端到端（issue #127）：ttfb 量的是「首个 SSE 帧
-// 到达」，当上游把整个响应攒到最后一次性下发（假流式/中间层攒批刷新——首帧与
-// 末帧几乎同时到）时，total−ttfb 只剩几毫秒，拿它当分母会把几百 token 除成
-// 上万 tok/s 的幻数。这种形态下「生成时长」根本不可测，诚实的分母只有端到端。
-//
-// 用量账本（handler）与控制台流水行（logging.go）都走这一个函数：两处各算一遍时
-// 口径漂移过一次（流水行漏扣 TTFB、与面板数字对不上），共用是防再次分叉的唯一办法。
-func tokensPerSecond(completionTokens int64, total, ttfb time.Duration) (float64, bool) {
+// token 数为负哨兵值（-1 = 观测缺失）或总耗时 <=0 时返回 false。
+// 用量账本（handler）与控制台流水行（logging.go）都走这一个函数，避免两处漂移。
+func tokensPerSecond(completionTokens int64, total time.Duration) (float64, bool) {
 	if completionTokens < 0 || total <= 0 {
 		return 0, false
 	}
-	gen := total
-	if ttfb > 0 {
-		if g := total - ttfb; g >= minGenWindow {
-			gen = g
-		}
-	}
-	return float64(completionTokens) / gen.Seconds(), true
+	return float64(completionTokens) / total.Seconds(), true
 }
-
-// minGenWindow 可信生成窗口的下限：扣除 TTFB 后剩余窗口不足该值即视为「生成
-// 时长不可测」，退回端到端耗时（见 tokensPerSecond 注释，issue #127）。
-// 真流式下首帧到末帧通常铺满剩余窗口，200ms 远低于正常生成时长，不影响真实
-// 快速输出（如缓存命中后的爆发）被如实报告。
-const minGenWindow = 200 * time.Millisecond
 
 // promptTooLongMessage 11115 透传 message：上游 body 原文（含真实 token 数/
 // 上限值/requestId，客户端自行排查）；空 body 兜底为可读分类短文案（不编造原文）。
