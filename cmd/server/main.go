@@ -433,17 +433,21 @@ func main() {
 	defer pn.StopTaskJobs()
 	pn.ResumeTaskJobs()
 	// 代理池健康探测与总代理周期探测；ctx 取消时 Run 退出，Close 由 defer 负责。
-	go proxies.Run(ctx)
-	go sch.Run(ctx)
-	go up.RunDeviceTokenFeeder(ctx)
-
 	// 启动即预热模型积分倍率表：倍率只在 FetchModels/FetchGlobalModelInfos 成功时
 	// 填充（两者均懒触发），重启后到首次 /v1/models 或面板模型页被访问之前，
 	// ModelRate 恒返回空串——积分保底的目录兜底在这段空窗期内形同虚设，触底号
 	// 会被当成「收费未知」放行并打穿（实测：重启后 2 分钟，97 分的账号打收费
 	// 模型归零；倍率表当时尚未建立）。
-	// 异步执行：不阻塞监听启动；失败仅记日志（下一轮懒触发或本轮重试仍可补上）。
-	go warmModelRates(ctx, up, p)
+	// 先完成首轮代理健康检查再预热：否则固定代理账号在 health 状态尚未建立时会被
+	// 判「fixed proxy is unavailable」，global 模型目录随之进入 5min 负缓存，
+	// 表现为重启后侧边栏模型列表缺少国际版模型。异步执行不阻塞监听启动。
+	go func() {
+		proxies.CheckAll(ctx)
+		go proxies.Run(ctx)
+		warmModelRates(ctx, up, p)
+	}()
+	go sch.Run(ctx)
+	go up.RunDeviceTokenFeeder(ctx)
 
 	// 监听器支持 listen/read_timeout 进程内热切换；ReadTimeout 覆盖整个请求读取
 	//（含 body 上传），缺省 300s，"0" = 不限制。
