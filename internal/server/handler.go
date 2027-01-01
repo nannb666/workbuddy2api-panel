@@ -1272,13 +1272,23 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 账号优先级仍由原有 PickExcludingForRealm / PickExcludingForModelRealms 决定。
 	modelFallbackChain := h.modelFamilyFallbackChain(realm, bareModel, crossRealm)
 	modelFallbackIdx := 0
+	fallbackBaseRealm, fallbackBaseCross := realm, crossRealm
 	tryModelFamilyFallback := func() bool {
 		if modelFallbackIdx+1 >= len(modelFallbackChain) {
 			return false
 		}
-		next := modelFallbackChain[modelFallbackIdx+1]
+		step := modelFallbackChain[modelFallbackIdx+1]
 		modelFallbackIdx++
-		log.Printf("INFO: [server] model family fallback: %s -> %s (realm=%s)", bareModel, next, realm)
+		// 候选只在单一域存在时锁到该域，避免把另一域账号也拿去试 11102；
+		// 两域都有则回到请求原本的首选域 + 跨域开关口径。
+		switch len(step.realms) {
+		case 1:
+			realm, crossRealm = step.realms[0], false
+		case 2:
+			realm, crossRealm = fallbackBaseRealm, fallbackBaseCross
+		}
+		next := step.model
+		log.Printf("INFO: [server] model family fallback: %s -> %s (realm=%s cross=%v)", bareModel, next, realm, crossRealm)
 		bareModel = next
 		body = rewriteModel(body, bareModel)
 		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)

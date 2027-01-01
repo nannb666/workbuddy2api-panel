@@ -62,17 +62,30 @@ func TestModelFamilyFallbackChain(t *testing.T) {
 		Live:     livecfg.New(livecfg.Snapshot{ModelFamilyFallback: true}),
 	})
 	got := h.modelFamilyFallbackChain("cn", "hy4.1-flash", false)
-	want := []string{"hy4.1-flash", "hy4.1-flash-paid"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("chain=%v want %v", got, want)
+	if len(got) != 2 || got[0].model != "hy4.1-flash" || got[1].model != "hy4.1-flash-paid" {
+		t.Fatalf("chain=%+v want hy4.1-flash -> hy4.1-flash-paid", got)
+	}
+	if len(got[1].realms) != 1 || got[1].realms[0] != "cn" {
+		t.Fatalf("hy4.1-flash-paid realms=%v want [cn]", got[1].realms)
+	}
+	// 裸名跨域打开也不改变候选实际存在的域：CN-only 的 -paid 必须锁 cn，
+	// 不能把 global 账号带去撞 11102。
+	hc := NewHandler(Config{
+		Upstream:      &upstream.Client{},
+		GlobalEnabled: true,
+		Live:          livecfg.New(livecfg.Snapshot{ModelFamilyFallback: true}),
+	})
+	cross := hc.modelFamilyFallbackChain("cn", "hy4.1-flash", true)
+	if len(cross) != 2 || len(cross[1].realms) != 1 || cross[1].realms[0] != "cn" {
+		t.Fatalf("跨域候选链=%+v want -paid 仅 realms=[cn]", cross)
 	}
 	// 不同系列不串；未开启时空链。
-	if got := h.modelFamilyFallbackChain("cn", "glm-5.3-flash", false); len(got) > 1 {
-		t.Fatalf("glm-5.3-flash 没有同族候选，got %v", got)
+	if got := h.modelFamilyFallbackChain("cn", "glm-5.3-flash", false); got != nil {
+		t.Fatalf("glm-5.3-flash 没有同族候选，got %+v", got)
 	}
 	off := NewHandler(Config{Upstream: &upstream.Client{}})
 	if got := off.modelFamilyFallbackChain("cn", "hy4.1-flash", false); got != nil {
-		t.Fatalf("开关关闭应返回 nil，got %v", got)
+		t.Fatalf("开关关闭应返回 nil，got %+v", got)
 	}
 }
 
@@ -122,5 +135,66 @@ func TestModelFamilyFallbackSameRequestAfter6004(t *testing.T) {
 	wantModels := []string{"hy4.1-flash", "hy4.1-flash-paid"}
 	if !reflect.DeepEqual(gotModels, wantModels) {
 		t.Fatalf("upstream models=%v want %v", gotModels, wantModels)
+	}
+}
+
+// TestModelFamilyFallbackCrossRealmLocksCandidateRealm 跨域开启时，如果回退候选
+// 只在 CN 目录（deepseek-v4.1-flash-paid），回退后必须锁 cn 选号，不能把 global
+// 账号也拿去撞 11102；账号优先级仍由原选号路径保留。
+func TestModelFamilyFallbackCrossRealmLocksCandidateRealm(t *testing.T) {
+	seedModelFamilyCache(t, "deepseek-v4.1-flash", "deepseek-v4.1-flash-paid")
+	var paidAuths []string
+	up := &upstream.Client{
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			var body struct {
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(raw, &body)
+			if body.Model == "deepseek-v4.1-flash" {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Content-Type": {"application/json"}, "Retry-After": {"3600"}},
+					Body:       io.NopCloser(strings.NewReader(`{"code":6004,"msg":"model rate limit"}`)),
+				}, nil
+			}
+			if body.Model == "deepseek-v4.1-flash-paid" {
+				paidAuths = append(paidAuths, r.Header.Get("Authorization"))
+				if r.Header.Get("Authorization") != "Bearer at-cn" {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"code":11102,"msg":"model not found"}`)),
+					}, nil
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseOK)),
+			}, nil
+		})},
+		ChatBaseCN: "https://fake.example",
+	}
+	p := testPoolWith(
+		&auth.Auth{UID: "u-cn", AccessToken: "at-cn", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "g1", AccessToken: "at-gl", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999},
+	)
+	p.SetCrossDomainFallback(true)
+	p.SetAccountPriority("g1", 1) // 跨域时高优先级 global 号先被选中
+	h := NewHandler(Config{
+		Pool:          p,
+		Upstream:      up,
+		GlobalEnabled: true,
+		Live:          livecfg.New(livecfg.Snapshot{ModelFamilyFallback: true}),
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s want 200 after family fallback", rec.Code, rec.Body)
+	}
+	if !reflect.DeepEqual(paidAuths, []string{"Bearer at-cn"}) {
+		t.Fatalf("paid 候选账号=%v want 只用 CN 账号 at-cn（global 不参与 CN-only 候选）", paidAuths)
 	}
 }

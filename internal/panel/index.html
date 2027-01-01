@@ -1390,7 +1390,7 @@ socks5://user:pass@host:port"></textarea></label>
           <div class="pad">
             <div class="switch"><span class="lb">模型列表不带域前缀（裸 ID）</span>
               <input type="checkbox" name="models_bare_ids"></div>
-            <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code>（现状）；打开后只返回裸模型名，两域同名只出一条。显式写 <code>cn:</code> / <code>global:</code> 的请求始终不受影响。立即生效。</div>
+            <div class="hint">关闭时 <code>/v1/models</code> 返回 <code>cn:xxx</code> / <code>global:xxx</code>（现状）；打开后只返回裸模型名，两域同名只出一条。打开后带 <code>cn:</code> / <code>global:</code> 前缀的请求会被拒绝（400 <code>model_unavailable</code>），不会自动剥前缀，请统一用裸模型名。立即生效。</div>
             <div class="hr"></div>
             <div class="grid3">
               <label class="fld"><span class="lb">裸名首选域</span>
@@ -1402,7 +1402,7 @@ socks5://user:pass@host:port"></textarea></label>
             </div>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
-            <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。显式前缀永不回退。立即生效。</div>
+            <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。只作用于裸模型名：显式前缀不回退（<code>models.bare_ids</code> 开启时带前缀直接 400）。立即生效。</div>
             <div class="hr"></div>
             <div class="switch"><span class="lb">同系列模型自动回退</span>
               <input type="checkbox" name="model_family_fallback"></div>

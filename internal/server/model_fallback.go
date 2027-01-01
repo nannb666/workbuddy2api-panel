@@ -42,6 +42,25 @@ type modelFamilyCandidate struct {
 	hasRate   bool
 	rate      float64
 	sameRealm bool
+	realms    map[string]bool // 该候选实际存在且未被隐藏的域（只记本次允许的域）
+}
+
+// modelFamilyStep 同系列回退链的一步：模型名 + 该模型实际存在的域。
+// 仅存在于单一域的候选（如 CN-only 的 deepseek-v4.1-flash-paid）必须锁域，
+// 不能再让 PickExcludingForModelRealms 把 global 账号也拿去试 11102。
+type modelFamilyStep struct {
+	model  string
+	realms []string
+}
+
+func sortedRealms(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for _, r := range []string{"cn", "global"} {
+		if m[r] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // modelFamilyFallbackChain 返回本次请求的同系列候选模型链（包含原模型，原模型永远第一）。
@@ -51,7 +70,7 @@ type modelFamilyCandidate struct {
 // cross_domain_fallback 时两域都可以找。候选排序：生效倍率从低到高（0x 免费在前），
 // 同倍率时当前域优先；不改变原模型的账号优先级选号逻辑——每个候选仍走
 // PickExcludingForRealm / PickExcludingForModelRealms，账号优先级规则原样保留。
-func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm bool) []string {
+func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm bool) []modelFamilyStep {
 	live := h.loadLive()
 	if !live.ModelFamilyFallback || requested == "" || h.cfg.Upstream == nil {
 		return nil
@@ -85,9 +104,10 @@ func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm b
 		}
 		c := cands[id]
 		if c == nil {
-			c = &modelFamilyCandidate{id: id}
+			c = &modelFamilyCandidate{id: id, realms: map[string]bool{}}
 			cands[id] = c
 		}
+		c.realms[r] = true
 		if rateOK && (!c.hasRate || rate < c.rate) {
 			c.rate, c.hasRate = rate, true
 		}
@@ -140,10 +160,14 @@ func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm b
 		}
 		return a.id < b.id
 	})
-	chain := make([]string, 0, 1+len(alts))
-	chain = append(chain, requested)
+	primaryRealms := sortedRealms(allowed)
+	if c := cands[requested]; c != nil && len(c.realms) > 0 {
+		primaryRealms = sortedRealms(c.realms)
+	}
+	chain := make([]modelFamilyStep, 0, 1+len(alts))
+	chain = append(chain, modelFamilyStep{model: requested, realms: primaryRealms})
 	for _, c := range alts {
-		chain = append(chain, c.id)
+		chain = append(chain, modelFamilyStep{model: c.id, realms: sortedRealms(c.realms)})
 	}
 	if len(chain) <= 1 {
 		return nil
