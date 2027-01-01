@@ -100,6 +100,20 @@ gotSnapshot:
 		EarliestRemaining: earliestRemaining,
 		ExpiryBuckets:     poolExpiryBuckets(buckets),
 	})
+	// 11140 账号级风控限制探针：用无效模型名发最小 chat 请求（不生成、不扣积分），
+	// 上游先做账号风控校验、后做模型校验——受限账号回 403/11140，健康账号回 400/11102。
+	// 命中即按账号限制禁用（与 chat 主链路 11140 处置同口径），不走「探活通过」。
+	if restricted, _, rbody, rerr := p.cfg.Upstream.ProbeAccountRestriction(a); rerr == nil && restricted {
+		reason := "account restricted by upstream (11140 request illegal); appeal in WorkBuddy (submit feedback) to lift the restriction"
+		if !upstream.IsAccountRestricted(rbody) {
+			reason = "account restricted by upstream (11140 unusual activity); appeal in WorkBuddy (submit feedback) to lift the restriction"
+		}
+		p.cfg.Pool.Disable(uid, reason)
+		res.Status, res.Message, res.Disabled = "11140", "账号被上游 11140 风控限制（request illegal / unusual activity）", true
+		return res
+	} else if rerr != nil {
+		log.Printf("panel: probe restriction uid=%s err=%v", uid, rerr)
+	}
 	disabled, reason := p.cfg.Pool.DisabledReason(uid)
 	switch {
 	case disabled && probeAutoReason(reason):

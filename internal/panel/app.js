@@ -657,7 +657,7 @@ function renderAccounts(list) {
           '<button class="xs ghost" data-a="checkin" data-u="' + esc(s.uid) + '"' + (s.checkin_done ? ' title="今日已签到；点击可重新签到并刷新余额"' : '') + '>' + (s.checkin_done ? '已签' : '签到') + '</button>') +
         '<button class="xs ghost" data-a="balance" data-u="' + esc(s.uid) + '"' + (s.enterprise ? ' title="刷新企业版已分配额度（上游 get-enterprise-user-usage）"' : '') + '>' + (s.enterprise ? '额度' : '余额') + '</button>' +
         '<button class="xs ghost" data-a="modelquota" data-u="' + esc(s.uid) + '" title="实时查询该号各模型的 24 小时剩余额度">模型额度</button>' +
-        '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；已恢复的自动解禁/清冷却">探活</button>' +
+        '<button class="xs ghost" data-a="probe" data-u="' + esc(s.uid) + '" title="探活：401 直接禁用；11140 限制识别；已恢复的自动解禁/清冷却">探活</button>' +
         '<button class="xs ghost" data-a="sessions" data-u="' + esc(s.uid) + '" title="设备管理：查看登录设备，可踢掉非当前设备的旧设备">设备管理</button>' +
         (s.enterprise ? '' :
           '<button class="xs ghost" data-a="tasks" data-u="' + esc(s.uid) + '">任务</button>') +
@@ -1431,7 +1431,7 @@ $('accBody').addEventListener('click', async ev => {
     } else if (a === 'probe') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/probe', { method: 'POST' });
       const pr = r.result || {};
-      toast('探活 ' + (pr.status === 'ok' ? '通过' : pr.status === '401' ? '401' : '失败') + (pr.message ? '：' + pr.message : ''), pr.status === 'ok' ? 'ok' : 'err');
+      toast('探活 ' + (pr.status === 'ok' ? '通过' : pr.status === '401' ? '401' : pr.status === '11140' ? '11140 限制' : '失败') + (pr.message ? '：' + pr.message : ''), pr.status === 'ok' ? 'ok' : 'err');
     } else if (a === 'balance') {
       const r = await api('accounts/' + encodeURIComponent(u) + '/balance', { method: 'POST' });
       toast('余额已更新：' + r.credits + (r.credits_total > 0 ? ' / ' + r.credits_total : ''), 'ok');
