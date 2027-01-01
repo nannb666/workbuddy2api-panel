@@ -72,3 +72,38 @@ func TestModelQuotasCatalogAndBatches(t *testing.T) {
 		t.Fatalf("string reset_at parse=%d", rows[0].ResetAt)
 	}
 }
+
+func TestModelQuotasGlobalUsesConsoleCatalog(t *testing.T) {
+	var sawV2Catalog bool
+	c := testClient(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v2/enterprises/personal/models"):
+			sawV2Catalog = true
+			return jsonResp(404, `{"error_msg":"404 Route Not Found"}`), nil
+		case strings.HasSuffix(r.URL.Path, "/console/enterprises/personal/models"):
+			return jsonResp(200, `{"code":0,"data":{"models":[
+				{"id":"deepseek-v4.1-flash"},{"id":"hy4.1-flash"}
+			]}}`), nil
+		case strings.HasSuffix(r.URL.Path, "/v2/chat/rate-limit/progress"):
+			return jsonResp(200, `{"code":0,"data":{"models":[
+				{"model":"deepseek-v4.1-flash","percent":83,"reset_at":1798864393,"shared_models":["enhance-1.0"],"status":"normal"}
+			]}}`), nil
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+	c.GlobalEnabled = true
+	c.ChatBaseGlobal = "https://global.example"
+	a := &auth.Auth{AccessToken: "at", UID: "u1", Domain: "www.workbuddy.ai"}
+	rows, err := c.ModelQuotas(context.Background(), a)
+	if err != nil {
+		t.Fatalf("ModelQuotas global: %v", err)
+	}
+	if sawV2Catalog {
+		t.Fatal("global 不应先打 /v2 模型目录（该路径在 global 是 404）")
+	}
+	if len(rows) != 1 || rows[0].RemainPercent != 17 || len(rows[0].SharedModels) != 1 {
+		t.Fatalf("global rows=%+v", rows)
+	}
+}

@@ -27,16 +27,29 @@ type ModelQuota struct {
 const modelQuotaBatchSize = 20
 
 // 官方「模型目录 / 配额进度」两个接口。模型目录必填，进度接口一次只接受 1-20 个模型。
+// 模型目录按 realm 分路径：CN 用 /v2；国际版 /v2 会 404，必须用 /console。
 const (
-	modelQuotaCatalogPath  = "/v2/enterprises/personal/models"
-	modelQuotaProgressPath = "/v2/chat/rate-limit/progress"
+	modelQuotaCatalogPath         = "/v2/enterprises/personal/models"
+	modelQuotaCatalogFallbackPath = "/console/enterprises/personal/models"
+	modelQuotaProgressPath        = "/v2/chat/rate-limit/progress"
 )
+
+// modelQuotaCatalogCandidates 返回模型目录的尝试顺序：
+// global → /console 优先（实测 global /v2 为 404 Route Not Found）；
+// CN → /v2 优先，/console 作兜底。
+func modelQuotaCatalogCandidates(a *auth.Auth) []string {
+	if a != nil && a.Realm() == "global" {
+		return []string{modelQuotaCatalogFallbackPath, modelQuotaCatalogPath}
+	}
+	return []string{modelQuotaCatalogPath, modelQuotaCatalogFallbackPath}
+}
 
 // ModelQuotas 实时查询单个账号的模型额度（不使用缓存）。
 //
-// 官方接口拆分在两端：先 GET 模型目录拿该号全部模型 id（实测 41 个），再把 id 按
-// 20 个一批 POST 到 rate-limit/progress。只有真正带 quota 的模型才会出现在返回里
-// （实测普通号只有 deepseek-v4.1-flash、hy4.1-flash 两条）。
+// 官方接口拆分在两端：先按 realm 读模型目录（CN 用 /v2，国际版用 /console）拿该号
+// 全部模型 id，再按 20 个一批 POST 到 rate-limit/progress。只有真正带 quota 的模型
+// 才会出现在返回里（CN 实测通常是 deepseek-v4.1-flash、hy4.1-flash；global 返回的
+// 模型与 shared_models 以该号实际响应为准）。
 func (c *Client) ModelQuotas(ctx context.Context, a *auth.Auth) ([]ModelQuota, error) {
 	if c == nil || a == nil {
 		return nil, fmt.Errorf("model quotas: nil client/auth")
@@ -64,30 +77,44 @@ func (c *Client) ModelQuotas(ctx context.Context, a *auth.Auth) ([]ModelQuota, e
 }
 
 // modelQuotaModelIDs 读该账号的模型目录，返回 data.models[].id。
+// 目录路径按 realm 探测：global 优先 /console（/v2 在 global 是 404 Route Not Found），
+// CN 优先 /v2，失败再回落另一条路径。
 func (c *Client) modelQuotaModelIDs(ctx context.Context, a *auth.Auth) ([]string, error) {
-	data, err := c.modelQuotaRequest(ctx, a, http.MethodGet, modelQuotaCatalogPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	var cat struct {
-		Models []struct {
-			ID string `json:"id"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(data, &cat); err != nil {
-		return nil, fmt.Errorf("model quota catalog parse: %w", err)
-	}
-	ids := make([]string, 0, len(cat.Models))
-	seen := make(map[string]bool, len(cat.Models))
-	for _, m := range cat.Models {
-		id := strings.TrimSpace(m.ID)
-		if id == "" || seen[id] {
+	var lastErr error
+	for _, path := range modelQuotaCatalogCandidates(a) {
+		data, err := c.modelQuotaRequest(ctx, a, http.MethodGet, path, nil)
+		if err != nil {
+			lastErr = err
 			continue
 		}
-		seen[id] = true
-		ids = append(ids, id)
+		var cat struct {
+			Models []struct {
+				ID string `json:"id"`
+			} `json:"models"`
+		}
+		if err := json.Unmarshal(data, &cat); err != nil {
+			lastErr = fmt.Errorf("model quota catalog parse: %w", err)
+			continue
+		}
+		ids := make([]string, 0, len(cat.Models))
+		seen := make(map[string]bool, len(cat.Models))
+		for _, m := range cat.Models {
+			id := strings.TrimSpace(m.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) > 0 {
+			return ids, nil
+		}
+		lastErr = fmt.Errorf("model quota catalog empty")
 	}
-	return ids, nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("model quota catalog unavailable")
+	}
+	return nil, lastErr
 }
 
 func (c *Client) modelQuotaBatch(ctx context.Context, a *auth.Auth, ids []string) ([]ModelQuota, error) {
