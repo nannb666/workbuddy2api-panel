@@ -322,10 +322,11 @@ type Config struct {
 		// 只影响「不带前缀」的请求先试哪个域；显式前缀永不改写。首选域选不到号时是否
 		// 换域由上面的 cross_domain_fallback 决定。
 		PreferredRealm string `json:"preferred_realm"`
-		// ModelFamilyFallback 同系列模型自动回退：某模型在所有可用账号上都不可服务
-		//（模型级 6004 / 11102 / 积分保底 / 无可用号）时，按同系列候选模型继续尝试。
-		// 候选来自官方 ModelRateLimitCap（freeId→paidId）+ 模型 ID 去掉 -paid/-free/-sg/-highspeed
-		// 后缀的同族；原模型第一顺位，其余按生效倍率从低到高。默认 false（关闭）。
+		// ModelFamilyFallback 同系列模型自动回退：把同一账号的同系列模型看成一个
+		// 整体（主模型被 6004/11102/积分保底拦住就换该号可用同族变体）。候选按
+		// 账号优先级最高者先得（同优先级原模型优先、生效倍率从低到高）。
+		// 候选来自官方 ModelRateLimitCap（freeId→paidId）+ 模型 ID 去掉
+		// -paid/-free/-sg/-highspeed 后缀的同族。默认 false（关闭）。
 		ModelFamilyFallback bool `json:"model_family_fallback"`
 	} `json:"pool"`
 

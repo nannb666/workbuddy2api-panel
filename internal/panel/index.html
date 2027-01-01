@@ -1406,7 +1406,7 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="hr"></div>
             <div class="switch"><span class="lb">同系列模型自动回退</span>
               <input type="checkbox" name="model_family_fallback"></div>
-            <div class="hint">开启后，当前模型在所有可用账号上都不可服务（6004 模型级限流 / 11102 模型不可用 / 积分保底 / 无可用号）时，按同系列候选模型继续尝试：如 hy4.1-flash → hy4.1-flash-paid，deepseek-v4.1-flash → deepseek-v4.1-flash-sg。候选取官方 ModelRateLimitCap 的免费→付费映射，并按模型 ID 去掉 -paid / -free / -sg / -highspeed 后缀归为同族；原模型永远第一顺位，其余按生效积分倍率从低到高。仍遵循账号优先级与跨域规则，默认关闭，立即生效。</div>
+            <div class="hint">开启后，同系列候选按账号优先级排序：能服务该候选的最高账号优先级先看（同优先级时原模型优先、生效积分倍率从低到高）——例如高优先级国际版号的 -flash 被 6004 限额而 -sg 可用时，直接用 -sg，不会退到低优先级国内号。候选取官方 ModelRateLimitCap 的免费→付费映射，并按模型 ID 去掉 -paid / -free / -sg / -highspeed 后缀归为同族。仍遵循账号优先级与跨域规则，默认关闭，立即生效。</div>
           </div>
         </div>
 

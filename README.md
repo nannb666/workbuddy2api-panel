@@ -92,7 +92,8 @@ docker run -d \
 > | **裸模型 ID 开关** | 新增 `models.bare_ids`（默认 `false`）。开启后 `GET /v1/models` 只返回裸模型名，两域同名去重（首选域在前，另一域独占的追加在后）；同时**带 `cn:` / `global:` 前缀的请求按「模型不存在」拒绝**（400 `model_unavailable`），对外命名空间只有裸名一套。 |
 > | **裸名首选域** | 新增 `pool.preferred_realm`（`cn` 默认 / `global`）。只影响不带 `cn:` / `global:` 前缀的请求先试哪个域，显式前缀永不被改写。 |
 > | **跨域回退默认开启** | `pool.cross_domain_fallback` 默认值由 `false` 改为 `true`：首选域选不到可用账号时自动换另一域再选一次。需要严格锁域时显式设为 `false`。 |
-> | **同系列模型自动回退** | 新增 `pool.model_family_fallback`（默认关闭）：当前模型在所有可用账号上都不可服务（6004 模型级限流 / 11102 / 积分保底 / 无可用号）时，自动按同系列候选继续尝试——官方 `/v3/config` 的 `ModelRateLimitCap` freeId→paidId 关系（如 hy4.1-flash → hy4.1-flash-paid、deepseek-v4.1-flash → deepseek-v4.1-flash-sg）+ 模型 ID 去掉 `-paid` / `-free` / `-sg` / `-highspeed` 后缀识别同族；原模型第一顺位，其余按生效倍率从低到高，仍按账号优先级与跨域规则选号。面板「模型 ID 与跨域路由」可开关，热生效。 |
+> | **同系列模型自动回退** | 新增 `pool.model_family_fallback`（默认关闭）：同系列候选按**账号优先级**排序（能服务该候选的最高账号优先级先看；同优先级时原模型优先、生效倍率从低到高），例如高优先级国际版号 `-flash` 被 6004 限额而 `-sg` 可用时直接用 `-sg`，不会退到低优先级国内号。同族识别来自官方 `/v3/config` 的 `ModelRateLimitCap` freeId→paidId 关系（如 hy4.1-flash → hy4.1-flash-paid、deepseek-v4.1-flash → deepseek-v4.1-flash-sg）+ 模型 ID 去掉 `-paid` / `-free` / `-sg` / `-highspeed` 后缀；仍按账号优先级与跨域规则选号。面板「模型 ID 与跨域路由」可开关，热生效。 |
+> | **实时估算积分** | `accounts[].credits_estimated` / `credits_available_estimated` 透出 `credits - creditsFrac` 的两位小数实时估算值；账号池积分、剩余%、排序和首页总积分同步使用估算值。每笔 `usage.credit` 立即累计，30 分钟权威余额刷新 / 手动刷新 / 签到 / 探活等所有刷新入口以真实整数余额覆盖并清掉零头。 |
 > | **提示词配置热生效** | `prompt.mode` / `prompt.file` / `prompt.text` 已并入 livecfg 快照，面板保存后立即生效（仅 `state_file` 仍需重启）。 |
 > | **思考档位按实测收敛** | 上游只校验枚举值、不按模型限制档位（两域 336 次直连实测，见下文）。`normalizeReasoningEffort` 改为仅枚举校验（非法值→`high`），`max` 不再被削成 `xhigh`/`high`；`/v1/models` 的 `reasoning_supported_efforts` 统一输出实测全集。 |
 > | **单档模型自动补默认档** | 实测 `glm-5.1` 不带 `reasoning_effort` 会被上游 400 `11133`，带 `medium` 即 200。现对「合法档位恰好一个」的模型自动补档；多档模型不干预，显式关闭思考时不注入。 |

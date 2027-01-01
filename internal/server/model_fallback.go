@@ -38,11 +38,14 @@ func modelFamilyKey(id string) string {
 }
 
 type modelFamilyCandidate struct {
-	id        string
-	hasRate   bool
-	rate      float64
-	sameRealm bool
-	realms    map[string]bool // 该候选实际存在且未被隐藏的域（只记本次允许的域）
+	id           string
+	hasRate      bool
+	rate         float64
+	sameRealm    bool
+	realms       map[string]bool // 该候选实际存在且未被隐藏的域（只记本次允许的域）
+	isRequested  bool
+	hasAvailable bool
+	bestPriority int // 能服务该候选的最高账号优先级（账号优先级是项目选号最高键）
 }
 
 // modelFamilyStep 同系列回退链的一步：模型名 + 该模型实际存在的域。
@@ -63,13 +66,14 @@ func sortedRealms(m map[string]bool) []string {
 	return out
 }
 
-// modelFamilyFallbackChain 返回本次请求的同系列候选模型链（包含原模型，原模型永远第一）。
+// modelFamilyFallbackChain 返回本次请求的同系列候选模型链（包含原模型）。
 // 只在 pool.model_family_fallback=true 时启用；关闭 / 没有候选时返回 nil。
 //
 // 候选范围按现有跨域规则：显式 cn:/global: 前缀只在本域找；裸名开启
-// cross_domain_fallback 时两域都可以找。候选排序：生效倍率从低到高（0x 免费在前），
-// 同倍率时当前域优先；不改变原模型的账号优先级选号逻辑——每个候选仍走
-// PickExcludingForRealm / PickExcludingForModelRealms，账号优先级规则原样保留。
+// cross_domain_fallback 时两域都可以找。排序把「账号优先级」放在前面：能服务该
+// 候选的最高账号优先级高的优先；同优先级时原模型优先，再按生效倍率从低到高、
+// 当前域优先。因此高优先级国际版号的 -flash 限流而 -sg 可用时，-sg 会排在
+// 低优先级国内号的 -flash/-paid 之前。
 func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm bool) []modelFamilyStep {
 	live := h.loadLive()
 	if !live.ModelFamilyFallback || requested == "" || h.cfg.Upstream == nil {
@@ -137,18 +141,52 @@ func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm b
 	}
 
 	family := modelFamilyKey(requested)
-	alts := make([]*modelFamilyCandidate, 0, len(cands))
-	for id, c := range cands {
-		if id == requested {
-			continue
+	if cands[requested] == nil {
+		cands[requested] = &modelFamilyCandidate{id: requested, realms: map[string]bool{}}
+		for r := range allowed {
+			cands[requested].realms[r] = true
 		}
-		if modelFamilyKey(id) != family && !capFamily[id] {
-			continue
-		}
-		alts = append(alts, c)
 	}
-	sort.SliceStable(alts, func(i, j int) bool {
-		a, b := alts[i], alts[j]
+	cands[requested].isRequested = true
+
+	// 账号优先级是项目选号的最高排序键：每个候选先算「能服务它的最高账号优先级」。
+	// 高优先级国际版账号能服务 -sg 时，-sg 候选就会排在需要低优先级国内号的
+	// -flash/-paid 前面；同优先级再按原模型优先、生效倍率从低到高。
+	if h.cfg.Pool != nil {
+		for _, c := range cands {
+			for r := range c.realms {
+				for _, uid := range h.cfg.Pool.AvailableUIDsForModelRealms(c.id, r, false) {
+					pr, ok := h.cfg.Pool.AccountPriority(uid)
+					if !ok {
+						pr = 0
+					}
+					if !c.hasAvailable || pr > c.bestPriority {
+						c.hasAvailable = true
+						c.bestPriority = pr
+					}
+				}
+			}
+		}
+	}
+
+	allCands := make([]*modelFamilyCandidate, 0, len(cands))
+	for id, c := range cands {
+		if id != requested && modelFamilyKey(id) != family && !capFamily[id] {
+			continue
+		}
+		allCands = append(allCands, c)
+	}
+	sort.SliceStable(allCands, func(i, j int) bool {
+		a, b := allCands[i], allCands[j]
+		if a.hasAvailable != b.hasAvailable {
+			return a.hasAvailable
+		}
+		if a.hasAvailable && a.bestPriority != b.bestPriority {
+			return a.bestPriority > b.bestPriority
+		}
+		if a.isRequested != b.isRequested {
+			return a.isRequested
+		}
 		if a.hasRate != b.hasRate {
 			return a.hasRate
 		}
@@ -160,13 +198,8 @@ func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm b
 		}
 		return a.id < b.id
 	})
-	primaryRealms := sortedRealms(allowed)
-	if c := cands[requested]; c != nil && len(c.realms) > 0 {
-		primaryRealms = sortedRealms(c.realms)
-	}
-	chain := make([]modelFamilyStep, 0, 1+len(alts))
-	chain = append(chain, modelFamilyStep{model: requested, realms: primaryRealms})
-	for _, c := range alts {
+	chain := make([]modelFamilyStep, 0, len(allCands))
+	for _, c := range allCands {
 		chain = append(chain, modelFamilyStep{model: c.id, realms: sortedRealms(c.realms)})
 	}
 	if len(chain) <= 1 {
@@ -204,6 +237,25 @@ func (h *Handler) globalModelIDsForFamilyFallback() []string {
 		}
 	}
 	return nil
+}
+
+// familyStepIndexForUID 返回同系列候选链中该账号此刻能服务的第一步下标。
+// 找不到返回 -1。供「粘性优先于账号优先级」：粘性号的主模型被限流、但同族
+// 其他模型可用时，把该号可用的那一步提到链首，不能让全局优先级抢走粘性。
+func (h *Handler) familyStepIndexForUID(chain []modelFamilyStep, uid string) int {
+	if uid == "" || h.cfg.Pool == nil {
+		return -1
+	}
+	for i, step := range chain {
+		for _, r := range step.realms {
+			for _, u := range h.cfg.Pool.AvailableUIDsForModelRealms(step.model, r, false) {
+				if u == uid {
+					return i
+				}
+			}
+		}
+	}
+	return -1
 }
 
 // hasHealthyForRequestModel 报告当前请求可用的模型容量（和选号路径同口径）：

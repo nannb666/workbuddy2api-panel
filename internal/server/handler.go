@@ -1267,18 +1267,32 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
 
-	// 同系列模型自动回退：主模型在全池无可用容量时，按候选链尝试下一个
-	// 同族模型（官方 ModelRateLimitCap / 模型 ID 后缀同族）。原模型始终第一；
-	// 账号优先级仍由原有 PickExcludingForRealm / PickExcludingForModelRealms 决定。
+	// 同系列模型自动回退：同系列候选按账号优先级排序（能服务该候选的最高账号
+	// 优先级先看，同优先级再原模型优先、生效倍率从低到高）。排序后第一个候选
+	// 直接作为本次请求的起选模型——例如高优先级国际版号的 -flash 限额、-sg
+	// 没限额时，会直接用 -sg，而不是退到低优先级国内号。账号内部与账号之间的
+	// 优先级/粘性/成本分层仍沿用原有选号路径。
+	familyRequested := bareModel
 	modelFallbackChain := h.modelFamilyFallbackChain(realm, bareModel, crossRealm)
+	// 粘性优先于账号优先级：粘性号主模型被限流但同族其他模型可用时，把该号可用
+	// 的第一步提到链首，不能让全局账号优先级把粘性会话抢走。原粘性校验因主模型
+	// 不可用而进入 preserved 的，也在这里按同族可用性恢复粘性。
+	if stickyUID == "" && preserveSticky && stickyExpected != "" {
+		if idx := h.familyStepIndexForUID(modelFallbackChain, stickyExpected); idx >= 0 {
+			stickyUID = stickyExpected
+			preserveSticky = false
+		}
+	}
+	if stickyUID != "" {
+		if idx := h.familyStepIndexForUID(modelFallbackChain, stickyUID); idx > 0 {
+			step := modelFallbackChain[idx]
+			copy(modelFallbackChain[1:idx+1], modelFallbackChain[:idx])
+			modelFallbackChain[0] = step
+		}
+	}
 	modelFallbackIdx := 0
 	fallbackBaseRealm, fallbackBaseCross := realm, crossRealm
-	tryModelFamilyFallback := func() bool {
-		if modelFallbackIdx+1 >= len(modelFallbackChain) {
-			return false
-		}
-		step := modelFallbackChain[modelFallbackIdx+1]
-		modelFallbackIdx++
+	applyModelFamilyStep := func(step modelFamilyStep, isFallback bool) {
 		// 候选只在单一域存在时锁到该域，避免把另一域账号也拿去试 11102；
 		// 两域都有则回到请求原本的首选域 + 跨域开关口径。
 		switch len(step.realms) {
@@ -1288,7 +1302,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			realm, crossRealm = fallbackBaseRealm, fallbackBaseCross
 		}
 		next := step.model
-		log.Printf("INFO: [server] model family fallback: %s -> %s (realm=%s cross=%v)", bareModel, next, realm, crossRealm)
+		if isFallback {
+			log.Printf("INFO: [server] model family fallback: %s -> %s (realm=%s cross=%v)", bareModel, next, realm, crossRealm)
+		} else if next != bareModel {
+			log.Printf("INFO: [server] model family priority route: requested=%s -> %s (realm=%s cross=%v)", familyRequested, next, realm, crossRealm)
+		}
 		bareModel = next
 		body = rewriteModel(body, bareModel)
 		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)
@@ -1303,6 +1321,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		rescueRemembered, rescueInvalidated = false, false
 		toolStripApplied, sanitizeRescueApplied = false, false
 		releaseHeld()
+	}
+	if len(modelFallbackChain) > 0 && modelFallbackChain[0].model != bareModel {
+		applyModelFamilyStep(modelFallbackChain[0], false)
+	}
+	tryModelFamilyFallback := func() bool {
+		if modelFallbackIdx+1 >= len(modelFallbackChain) {
+			return false
+		}
+		step := modelFallbackChain[modelFallbackIdx+1]
+		modelFallbackIdx++
+		applyModelFamilyStep(step, true)
 		return true
 	}
 

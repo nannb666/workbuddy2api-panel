@@ -4,6 +4,7 @@ package pool
 
 import (
 	"log"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -790,6 +791,7 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Enterprise:               e.a.IsEnterprise(),
 		Nickname:                 e.a.Nickname,
 		Credits:                  e.credits,
+		CreditsEstimated:         math.Round(e.creditsLeft()*100) / 100,
 		CreditsTotal:             e.creditsTotal,
 		CreditsExpiring:          e.creditsExpiring,
 		CreditsEarliestExpiry:    e.creditsEarliestExpiry,

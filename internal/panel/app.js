@@ -409,9 +409,19 @@ let accSortReady = false;
 // 避免「点了表头 → 1 秒内存档还没写完 → 5 秒轮询把顺序弹回去」。
 let accSortHoldUntil = 0;
 let accSortSaveTimer = null;
+// 账号积分取「本地实时估算值」（credits_estimated，两位小数）优先；旧接口无此字段时回落整数 credits。
+function accCreditsOf(s) {
+  if (s && s.credits_estimated != null && Number.isFinite(Number(s.credits_estimated))) return Number(s.credits_estimated);
+  return Number(s && s.credits || 0);
+}
+function fmtAccCredits(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return n.toFixed(2);
+}
 const ACC_SORT_KEYS = {
   name: s => (s.nickname || s.uid || '').toLowerCase(),
-  credits: s => Number(s.credits || 0),
+  credits: s => accCreditsOf(s),
   ratio: s => accCreditRatio(s),
   success: s => Number(s.success_count || 0),
   priority: s => Number(s.priority || 0),
@@ -438,7 +448,7 @@ function accCreditRatio(s) {
   const total = Number(s && s.credits_total);
   if (total === -1) return 1;
   if (!(total > 0)) return 0;
-  return Math.max(0, Math.min(1, Number(s.credits || 0) / total));
+  return Math.max(0, Math.min(1, accCreditsOf(s) / total));
 }
 
 // 三态循环：第一次降序（大→小），第二次升序，第三次取消（key 置空 = 后端默认顺序）。
@@ -555,7 +565,7 @@ function renderAccounts(list) {
     return;
   }
   // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
-  const maxCred = Math.max(1, ...rows.map(s => s.credits || 0));
+  const maxCred = Math.max(1, ...rows.map(s => accCreditsOf(s)));
   html = rows.map(s => {
     const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
     const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
@@ -585,18 +595,19 @@ function renderAccounts(list) {
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
+    const credVal = accCreditsOf(s);
     const cred = unlimited ? '不限'
-      : (s.credits == null ? '—' : (s.credits_total > 0 ? s.credits + '<span class="of">/' + s.credits_total + '</span>' : String(s.credits)));
+      : (s.credits == null ? '—' : (s.credits_total > 0 ? fmtAccCredits(credVal) + '<span class="of">/' + s.credits_total + '</span>' : fmtAccCredits(credVal)));
     const pct = unlimited ? 100
       : (s.credits_total > 0
-        ? Math.min(100, Math.round((s.credits || 0) / s.credits_total * 100))
-        : Math.round((s.credits || 0) / maxCred * 100));
+        ? Math.min(100, Math.round(credVal / s.credits_total * 100))
+        : Math.round(credVal / maxCred * 100));
     // 剩余比例列：严格按 剩余/总额 算（不复用上面那根「池内相对最高」的进度条口径）。
     // 企业版不限量（credits_total = -1）显示「不限」，排序时按 100% 算。
     const ratioPct = Math.round(accCreditRatio(s) * 100);
     const ratioText = unlimited ? '不限' : (s.credits_total > 0 ? ratioPct + '%' : '—');
     const ratioTip = unlimited ? '企业版不限量：排序时按 100% 算'
-      : (s.credits_total > 0 ? '剩余比例 = ' + s.credits + ' / ' + s.credits_total + ' = ' + ratioPct + '%'
+      : (s.credits_total > 0 ? '剩余比例 = ' + fmtAccCredits(credVal) + ' / ' + s.credits_total + ' = ' + ratioPct + '%'
         : '上游没有下发总额度，无法计算比例（排序按 0 处理）');
     // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
     // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
@@ -604,7 +615,7 @@ function renderAccounts(list) {
     if (unlimited) credTip = '企业版不限量（上游 limitNum=-1）';
     else if (s.credits_total > 0) {
       credTip = (s.enterprise ? '企业版剩余额度 ' : '剩余 ')
-        + s.credits + ' / ' + (s.enterprise ? '分配 ' : '总额 ') + s.credits_total + '（' + pct + '%）';
+        + fmtAccCredits(credVal) + ' / ' + (s.enterprise ? '分配 ' : '总额 ') + s.credits_total + '（' + pct + '%）';
     } else credTip = '积分（相对池内最高）';
     const costs = (s.model_costs || []).filter(c => c.model);
     if (costs.length) {
@@ -804,9 +815,9 @@ async function loadOverview(quiet) {
     // RPM/TPM：最近 5 分钟平均每分钟（sub2api 主仪表盘口径）。
     setText('sRpm', formatCompactTokens(d.rpm || 0));
     setText('sTpm', formatCompactTokens(d.tpm || 0));
-    const remSum = d.credits_available != null ? d.credits_available : 0;
+    const remSum = d.credits_available_estimated != null ? d.credits_available_estimated : (d.credits_available != null ? d.credits_available : 0);
     const totSum = d.credits_available_total || 0;
-    setText('sCredits', totSum > 0 ? remSum + ' / ' + totSum : remSum);
+    setText('sCredits', totSum > 0 ? fmtAccCredits(remSum) + ' / ' + totSum : fmtAccCredits(remSum));
     setText('sSticky', d.sticky_sessions);
     setText('navSub', 'v' + d.version);
     setText('navVer', 'v' + d.version);

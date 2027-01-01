@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -414,11 +415,13 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 	// 积分剩余/总额只统计可用账号（冷却/暂停/禁用不算），与「可用」卡同口径。
 	accounts := p.cfg.Pool.List()
 	var creditsAvailable, creditsAvailableTotal int64
+	var creditsAvailableEstimated float64
 	for _, a := range accounts {
 		if a.Disabled || a.Paused || a.Cooling {
 			continue
 		}
 		creditsAvailable += a.Credits
+		creditsAvailableEstimated += a.CreditsEstimated
 		if a.CreditsTotal > 0 {
 			creditsAvailableTotal += a.CreditsTotal
 		}
@@ -436,10 +439,11 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		"paused":           paused,
 		"concurrency_full": inFlightFull,
 		// 可用账号的并发占用：当前并发 / 生效并发上限之和（不含冷却/禁用/暂停）。
-		"concurrency_used":        concurrencyUsed,
-		"concurrency_limit":       concurrencyLimit,
-		"credits_available":       creditsAvailable,
-		"credits_available_total": creditsAvailableTotal,
+		"concurrency_used":            concurrencyUsed,
+		"concurrency_limit":           concurrencyLimit,
+		"credits_available":           creditsAvailable,
+		"credits_available_estimated": math.Round(creditsAvailableEstimated*100) / 100,
+		"credits_available_total":     creditsAvailableTotal,
 		// 最近 5 分钟平均每分钟请求数 / Token 数（sub2api 主仪表盘口径）。
 		"rpm":        rpm,
 		"tpm":        tpm,

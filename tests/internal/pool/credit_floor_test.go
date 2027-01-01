@@ -468,4 +468,29 @@ func TestCreditFracResetByAuthoritativeBalance(t *testing.T) {
 	if got != 0 {
 		t.Fatalf("SetCredits 后 creditsFrac=%v want 0", got)
 	}
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	p.ReenableIfCredits("u1", 100, 100)
+	p.mu.RLock()
+	got = p.byUID["u1"].creditsFrac
+	p.mu.RUnlock()
+	if got != 0 {
+		t.Fatalf("ReenableIfCredits 后 creditsFrac=%v want 0", got)
+	}
+}
+
+// TestCreditsEstimatedStatus 前端实时积分显示用的两位小数估算值。
+func TestCreditsEstimatedStatus(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 100, 0)
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	st, _ := p.Status("u1")
+	if st.Credits != 100 || st.CreditsEstimated < 99.69 || st.CreditsEstimated > 99.71 {
+		t.Fatalf("credits=%d estimated=%v want 100 / 99.7", st.Credits, st.CreditsEstimated)
+	}
+	p.SetCreditsDetailed("u1", 88, 100, 0, time.Time{}, 0)
+	st, _ = p.Status("u1")
+	if st.CreditsEstimated != 88 {
+		t.Fatalf("权威余额刷新后 estimated=%v want 88", st.CreditsEstimated)
+	}
 }

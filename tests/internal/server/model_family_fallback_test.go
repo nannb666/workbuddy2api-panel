@@ -36,6 +36,79 @@ func seedModelFamilyCache(t *testing.T, ids ...string) {
 	})
 }
 
+// TestModelFamilyFallbackAccountPriorityFirst 账号优先级是最高选号键：
+// global 优先级 1 的账号 -flash 限流但 -sg 可用时，直接用该 global 号的 -sg，
+// 不会因为 -paid 更便宜而退到低优先级 CN 优先级 0 的免费号。
+func TestModelFamilyFallbackAccountPriorityFirst(t *testing.T) {
+	seedModelFamilyCache(t, "deepseek-v4.1-flash", "deepseek-v4.1-flash-paid")
+	var chatModels, chatAuths []string
+	const globalV3 = `{"code":0,"data":{
+		"models":[{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash"},{"id":"deepseek-v4.1-flash-sg","name":"DeepSeek-V4.1-Flash"}],
+		"agents":[{"name":"cli","models":["deepseek-v4.1-flash","deepseek-v4.1-flash-sg"]}],
+		"productFeaturesConfig":{"ModelRateLimitCap":{"lines":[{"freeId":"deepseek-v4.1-flash","paidId":"deepseek-v4.1-flash-sg","allowPaidSwitch":true}]}}
+	}}`
+	up := &upstream.Client{
+		GlobalEnabled: true,
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(globalV3)),
+				}, nil
+			}
+			if strings.Contains(r.URL.Path, "/chat/completions") {
+				raw, _ := io.ReadAll(r.Body)
+				var body struct {
+					Model string `json:"model"`
+				}
+				_ = json.Unmarshal(raw, &body)
+				chatModels = append(chatModels, body.Model)
+				chatAuths = append(chatAuths, r.Header.Get("Authorization"))
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sseOK)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"code":500,"msg":"no"}`)),
+			}, nil
+		})},
+		ChatBaseCN:     "https://fake.example",
+		ChatBaseGlobal: "https://fake-global.example",
+	}
+	gAuth := &auth.Auth{UID: "g1", AccessToken: "at-gl", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999}
+	// 预热 global 目录（FetchGlobalModelInfos 不选号、不碰 pool）。
+	_ = up.FetchGlobalModelInfos(gAuth)
+
+	p := testPoolWith(
+		&auth.Auth{UID: "u-cn", AccessToken: "at-cn", ExpiresAt: 9999999999},
+		gAuth,
+	)
+	p.SetCrossDomainFallback(true)
+	p.SetAccountPriority("g1", 1)
+	// g1 的主模型 -flash 被 6004 限额，但 -sg 没限流；u-cn 的 -flash 仍可用。
+	p.CooldownSoftForModel("g1", time.Now().Add(time.Hour), "deepseek-v4.1-flash", "6004 model rate limit")
+	h := NewHandler(Config{
+		Pool:          p,
+		Upstream:      up,
+		GlobalEnabled: true,
+		Live:          livecfg.New(livecfg.Snapshot{ModelFamilyFallback: true}),
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s want 200 via global -sg", rec.Code, rec.Body)
+	}
+	if !reflect.DeepEqual(chatModels, []string{"deepseek-v4.1-flash-sg"}) || !reflect.DeepEqual(chatAuths, []string{"Bearer at-gl"}) {
+		t.Fatalf("chat models=%v auth=%v want global priority1 直接走 -sg", chatModels, chatAuths)
+	}
+}
+
 func TestModelFamilyKey(t *testing.T) {
 	cases := map[string]string{
 		"hy4.1-flash":              "hy4.1-flash",
