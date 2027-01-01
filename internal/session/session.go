@@ -473,11 +473,19 @@ func (r *Router) UnbindIf(key, expectedUID string) bool {
 	return true
 }
 
-// Count 返回当前绑定数（供 /status 观测）。
+// Count 返回当前显式会话绑定数（供 /status 观测；LCP 会话另见 LCPSessionCount）。
 func (r *Router) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return len(r.entries)
+}
+
+// LCPSessionCount 返回当前有效的 LCP 逻辑会话数。
+func (r *Router) LCPSessionCount() int {
+	if r == nil || r.lcp == nil {
+		return 0
+	}
+	return r.lcp.SessionCount()
 }
 
 // gcOnce 清理 TTL 过期的绑定，并镜像删除。

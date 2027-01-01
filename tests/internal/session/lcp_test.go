@@ -157,3 +157,21 @@ func TestRouterCapacityLRU(t *testing.T) {
 		t.Fatal("newest k3 should exist")
 	}
 }
+
+func TestMerklePrefixMatcherSessionCount(t *testing.T) {
+	m := NewMerklePrefixMatcher(time.Hour)
+	ns := LCPNamespace("workbuddy", "m", "scope")
+	fps1, min1 := m.Prepare(testTurns("sys", "user one"))
+	fps2, min2 := m.Prepare(testTurns("sys", "user two"))
+	m.BindFingerprints(ns, fps1, min1, "a")
+	m.BindFingerprints(ns, fps2, min2, "b")
+	if got := m.SessionCount(); got != 2 {
+		t.Fatalf("SessionCount=%d want 2", got)
+	}
+	// 同一会话追加前缀不应增加逻辑会话数。
+	ext, minExt := m.Prepare(testTurns("sys", "user one", "assistant", "next"))
+	m.BindFingerprints(ns, ext, minExt, "a")
+	if got := m.SessionCount(); got != 2 {
+		t.Fatalf("SessionCount after extension=%d want 2", got)
+	}
+}

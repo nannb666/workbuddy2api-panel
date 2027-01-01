@@ -413,6 +413,26 @@ func (m *MerklePrefixMatcher) TouchFingerprints(namespace string, fingerprints [
 	return m.touchLocked(namespace, fingerprints, tailFingerprints, envDigest, minPrefixLength, authID, m.now())
 }
 
+// SessionCount 返回当前仍有效的 LCP 逻辑会话数（按 sessionID 去重，过滤过期组）。
+func (m *MerklePrefixMatcher) SessionCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	seen := make(map[string]struct{})
+	for _, ns := range m.groups {
+		for _, group := range ns.groups {
+			if group == nil || group.sessionID == "" || !now.Before(group.expiresAt) {
+				continue
+			}
+			seen[group.sessionID] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
 // RemoveFingerprints 仅当当前绑定仍是 authID 时删除该前缀序列。
 func (m *MerklePrefixMatcher) RemoveFingerprints(namespace string, fingerprints []string, authID string) bool {
 	if m == nil || namespace == "" || authID == "" {

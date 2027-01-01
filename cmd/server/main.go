@@ -172,7 +172,7 @@ func main() {
 	}
 	sessCount := func() int {
 		if sessRouter != nil {
-			return sessRouter.Count()
+			return sessRouter.Count() + sessRouter.LCPSessionCount()
 		}
 		return 0
 	}
