@@ -256,6 +256,8 @@ func main() {
 		TaskAccountDelay:       cfg.TaskAccountDelayDur,
 		TaskAccountJitter:      cfg.TaskAccountJitterDur,
 	})
+	// 本地估算跌破积分保底时，让调度器异步向云端查一次真实余额。
+	p.SetCreditLowHook(sch.RefreshBalanceAsync)
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")
@@ -444,6 +446,7 @@ func main() {
 	go func() {
 		proxies.CheckAll(ctx)
 		go proxies.Run(ctx)
+		sch.StartBalanceRefresh(ctx, cfg.BalanceRefreshInterval)
 		warmModelRates(ctx, up, p)
 	}()
 	go sch.Run(ctx)
@@ -639,6 +642,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		!newCfg.Schedule.BlackcatEnabled, !newCfg.Schedule.GrowthEnabled)
 	sch.SetIncludeDisabledInTasks(newCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetTaskPacing(newCfg.TaskSlotJitterDur, newCfg.TaskKindStaggerDur, newCfg.TaskAccountDelayDur, newCfg.TaskAccountJitterDur)
+	sch.SetBalanceInterval(newCfg.BalanceRefreshInterval)
 
 	// 会话粘性/请求归档热配置。
 	if sess != nil {

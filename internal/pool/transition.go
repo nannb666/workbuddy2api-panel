@@ -78,7 +78,7 @@ func (p *Pool) resumeLocked(e *entry) {
 //
 // 不动 CoolSoft 软限流退避、softStreak 与 modelCooldowns（6004 模型级台账）：
 // 后两者的恢复证据是上游重置墙钟到期或探测成功，不是「余额有钱」。余额刷新
-// 周期任务（每 5 分钟）经 ReenableIfCredits 到达这里——若在此清空整个冷却域，
+// 周期任务经 ReenableIfCredits 到达这里——若在此清空整个冷却域，
 // 任何限流冷却的实际寿命都被压到一个刷新周期内：6004 台账被抹后撞限号被误判
 // 健康、重新选中再撞 429，全池冷却保护形同虚设（两号池实测复现）。softStreak
 // 亦保留：退避计数与余额无关，由 NoteSuccess（成功是最强恢复证据）或自然到期
@@ -88,6 +88,7 @@ func (p *Pool) resumeLocked(e *entry) {
 func (p *Pool) reviveCoolingLocked(e *entry, credits, total int64) {
 	e.credits = credits
 	e.creditsTotal = total
+	e.creditsFrac = 0 // 权威余额覆盖本地估算，零头作废
 	if e.coolKind == CoolHard {
 		e.until = time.Time{}
 		e.coolKind = 0

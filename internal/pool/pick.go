@@ -326,7 +326,7 @@ func (p *Pool) floorBlockedForModel(e *entry, model string, now time.Time) bool 
 // creditFloorBlockedForRealmModel 原有 credit_floor 保底（不含零积分硬保护）：
 // floor>0 且账号低于 floor 且模型收费时拦截。免费/未知倍率模型放行。
 func (p *Pool) creditFloorBlockedForRealmModel(e *entry, model, realm string, now time.Time) bool {
-	if p.creditFloor <= 0 || model == "" || e.credits >= p.creditFloor {
+	if p.creditFloor <= 0 || model == "" || e.creditsLeft() >= float64(p.creditFloor) {
 		return false
 	}
 	// 本地实测台账：最权威（真实扣费证据）。
@@ -371,7 +371,7 @@ func (p *Pool) floorBlockedForRealmModel(e *entry, model, realm string, now time
 // 无模型上下文（model==""）的模型无关端点、以及「余额未观测」的新号（credits=0
 // 只是缺省值，尚未查过上游余额）都不拦，避免新号在首次余额刷新前被锁死。
 func (p *Pool) noCreditBlockedForRealmModel(e *entry, model, realm string, now time.Time) bool {
-	if model == "" || e.credits > 0 || !e.creditsObserved {
+	if model == "" || e.creditsLeft() > 0 || !e.creditsObserved {
 		return false
 	}
 	// 零积分号以**当前生效倍率**（含促销：PromoCredits "0x" 归一为 0）为准。

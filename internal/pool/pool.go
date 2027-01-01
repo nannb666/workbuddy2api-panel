@@ -49,6 +49,9 @@ type Pool struct {
 	// 收费与否的判据见 floorBlockedForModel：本地实测台账优先，缺失时用上游目录
 	// 倍率（modelRateOf 注入）兜底，避免「无观测的高价新模型」绕过保底。
 	creditFloor int64
+	// creditLowHook 本地估算跌破积分保底时的回调（SetCreditLowHook 注入；main 用
+	// scheduler.RefreshBalanceAsync 装配）。回调在解锁后调用，不得阻塞。
+	creditLowHook func(uid string)
 	// modelRateOf 按 (realm, 模型) 查上游目录积分倍率（"0.79" / "" = 未知）。
 	// 由 main 用 upstream.Client.ModelRate 注入——pool 不依赖 upstream 包（避免
 	// 循环依赖与分层破坏），nil 时倍率兜底不生效（退化为仅本地台账判定）。
@@ -246,6 +249,15 @@ func (p *Pool) SetCreditFloor(n int64) {
 	if n >= 0 {
 		p.creditFloor = n
 	}
+}
+
+// SetCreditLowHook 注入「本地积分估算跌破积分保底」的回调（main 用
+// scheduler.RefreshBalanceAsync 装配）。回调在 p.mu 解锁后调用，不得阻塞；
+// nil = 关闭。
+func (p *Pool) SetCreditLowHook(fn func(uid string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.creditLowHook = fn
 }
 
 // SetModelRateOf 注入上游目录积分倍率查表（main 用 upstream.Client.ModelRate 装配）。

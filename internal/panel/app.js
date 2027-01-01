@@ -4843,7 +4843,7 @@ function renderExpiry(d) {
 }
 
 /* 快照版到期提醒：不查上游，直接用 /overview 里的 credits_expiry_buckets。
-   后端每次余额刷新（默认每 5 分钟）按自然日聚合并写入 state.json，口径与
+   后端每次余额刷新（默认每 30 分钟）按自然日聚合并写入 state.json，口径与
    「检查」的逐包按日汇总完全相同；这里把批次还原成 packages 形态后直接复用
    expiryRowsHtml，因此排序/今天明天/日均需耗/7 天内合计/随后批次全部一致。
 
@@ -4930,7 +4930,7 @@ function renderExpirySnapshot(d) {
 }
 
 // snapshotNoteText 快照卡片的数据新鲜度标注。界面本身 5 秒轮询一次，但卡片数据
-// 只随余额后台刷新更新（默认每 5 分钟）——不标出来的话，5 秒级的界面刷新会让人
+// 只随余额后台刷新更新（默认每 30 分钟）——不标出来的话，5 秒级的界面刷新会让人
 // 误以为数据也是 5 秒级新鲜。放在 renderExpirySnapshot 之后：前端 harness 按
 // 「renderExpirySnapshot 起」切片求值，函数声明提升让它在同一切片内可用。
 function snapshotNoteText(count, d) {

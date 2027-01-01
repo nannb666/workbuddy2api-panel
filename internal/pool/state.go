@@ -32,6 +32,7 @@ func (p *Pool) MarkCreditsExhausted(uid string) {
 		return
 	}
 	e.credits = 0
+	e.creditsFrac = 0
 	e.creditsObserved = true
 	e.creditsExpiring = 0
 	if e.coolKind == CoolHard && e.reason == "余额不足" {
@@ -162,6 +163,7 @@ func (p *Pool) ReenableIfCredits(uid string, remain, total int64) {
 			e.credits = remain
 			e.creditsTotal = total
 		}
+		e.creditsFrac = 0 // 权威余额覆盖本地估算，零头作废
 		// ReenableIfCredits 只有聚合余额上下文；到期明细必须由 SetCreditsSnapshot
 		// 重新写入，不能沿用旧窗口/旧批次的缓存。
 		e.creditsExpiring = 0
@@ -239,26 +241,36 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 		per1k = 0
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	e, ok := p.byUID[uid]
 	if !ok {
+		p.mu.Unlock()
 		return
 	}
 	if credit > 0 {
 		e.creditsObserved = true // 真实扣费观测：后续插值余额是已观测值
-		d := int64(credit + 0.5) // 四舍五入
-		if d > e.credits {
-			d = e.credits // 钳 0：扣穿（对账延迟/消费早于记账）不产生负余额
-		}
-		e.credits -= d
-		if e.creditsExpiring > 0 {
-			if d > e.creditsExpiring {
-				e.creditsExpiring = 0
-			} else {
-				e.creditsExpiring -= d
+		// 小数积分累计：旧 int64(credit+0.5) 会把 0.01~0.4 的 usage.credit
+		// 四舍五入成 0，本地余额永远扣不动，积分保底只能等余额刷新。
+		e.creditsFrac += credit
+		if e.creditsFrac >= 1 {
+			d := int64(e.creditsFrac)
+			e.creditsFrac -= float64(d)
+			if d > e.credits {
+				d = e.credits // 钳 0：扣穿（对账延迟/消费早于记账）不产生负余额
 			}
+			e.credits -= d
+			if e.creditsExpiring > 0 {
+				if d > e.creditsExpiring {
+					e.creditsExpiring = 0
+				} else {
+					e.creditsExpiring -= d
+				}
+			}
+			p.deductExpiryLocked(e, d)
 		}
-		p.deductExpiryLocked(e, d)
+		// 余额扣到 0 后零头没有可扣的余额：清掉，避免 creditsLeft() 变负。
+		if e.credits <= 0 {
+			e.creditsFrac = 0
+		}
 	}
 	if e.modelCost == nil {
 		e.modelCost = make(map[string]modelCostEntry)
@@ -280,7 +292,23 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 		}
 	}
 	p.dirty.Store(true) // 账本已持久化：写入口统一置脏
+	// 本地估算跌破积分保底 → 请求云端真实余额（节流：同账号至少间隔 creditLowRefreshGap）。
+	var hook func(string)
+	if credit > 0 && p.creditLowHook != nil {
+		if floor := p.creditFloor; floor > 0 && e.creditsLeft() < float64(floor) &&
+			(e.creditRefreshAt.IsZero() || time.Since(e.creditRefreshAt) >= creditLowRefreshGap) {
+			e.creditRefreshAt = time.Now()
+			hook = p.creditLowHook
+		}
+	}
+	p.mu.Unlock()
+	if hook != nil {
+		hook(uid)
+	}
 }
+
+// creditLowRefreshGap 本地估算跌破积分保底后触发云端余额刷新的最小间隔（节流）。
+const creditLowRefreshGap = 30 * time.Second
 
 // deductExpiryLocked 按 FEFO 近似扣减到期快照：先从最早的自然日桶扣，扣穿再顺延。
 // 有 buckets 时同步重算 earliestAt/earliestRemaining（下一桶的 ExpireAt 成为新最早批次），
@@ -467,8 +495,8 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 		return nil
 	}
 	if p.creditFloorBlockedForRealmModel(e, model, e.a.Realm(), now) {
-		log.Printf("WARN: [pool] credit floor: sticky acct=%s model=%s credits=%d < floor=%d, unbind (paid model held out)",
-			logfmt.Label(e.a.UID, e.a.Nickname), model, e.credits, p.creditFloor)
+		log.Printf("WARN: [pool] credit floor: sticky acct=%s model=%s credits=%.2f < floor=%d, unbind (paid model held out)",
+			logfmt.Label(e.a.UID, e.a.Nickname), model, e.creditsLeft(), p.creditFloor)
 		return nil
 	}
 	if p.concurrencyFull(e) {

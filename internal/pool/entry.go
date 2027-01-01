@@ -200,6 +200,13 @@ type entry struct {
 	a            *auth.Auth
 	credits      int64
 	creditsTotal int64 // 积分总额度（UserResource 聚合；0 = 未知）
+	// creditsFrac 本地扣费零头（0 ≤ x < 1）：与 credits 一起表示实时估算剩余积分
+	// credits - creditsFrac。usage.credit 常是 0.01~0.9 的小数，旧 NoteModelCost
+	// 用 int64(credit+0.5) 四舍五入成 0 永远扣不动 → 积分保底只能等下一次余额
+	// 刷新才生效。零头累计满 1 再扣 credits；保底判定用 creditsLeft() 实时化。
+	creditsFrac float64
+	// creditRefreshAt 上次因本地估算跌破积分保底而触发云端余额刷新的时刻（节流）。
+	creditRefreshAt time.Time
 	// creditsObserved 运行态：是否曾由余额查询/签到/插值写入过余额。
 	// 区分「已确认归零」与「新加入、余额未知（credits 缺省 0）」——零积分硬保护
 	// 只拦前者，避免新号在首次余额刷新前被永久锁死。不持久化：重启后重新观测。
@@ -288,6 +295,16 @@ type entry struct {
 	// priority 账号优先级：数字越大越优先，0 = 默认。选号时先收敛到最高优先级组，
 	// 再在同组内沿用成本分层 / 快过期 / 权重 / 顺序策略。持久化到 state.json。
 	priority int
+}
+
+// creditsLeft 返回本地实时估算的剩余积分：最后一次余额查询的 credits 减去未结转的
+// 扣费零头。只会偏低不会偏高（向下取整），正是积分保底需要的保守方向。
+func (e *entry) creditsLeft() float64 {
+	v := float64(e.credits) - e.creditsFrac
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 // modelCostOf 返回该账号在指定 model 上的有效成本观测；无观测或观测过期返回 ok=false。
@@ -472,6 +489,8 @@ func (e *entry) fallbackKind(now time.Time) string {
 type stateAccount struct {
 	Credits      int64 `json:"credits"`
 	CreditsTotal int64 `json:"credits_total,omitempty"`
+	// CreditsFrac 本地扣费零头（0 ≤ x < 1），与 credits 合成实时估算余额；持久化保精度。
+	CreditsFrac float64 `json:"credits_frac,omitempty"`
 	// CreditsObserved 是否曾真实观测过余额（签到/查询/扣费）。旧状态缺字段 = false，
 	// 于是 credits=0 只当「未知」不拦，避免存量部署升级后零积分号全被锁死。
 	CreditsObserved bool `json:"credits_observed,omitempty"`

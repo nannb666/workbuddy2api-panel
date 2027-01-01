@@ -5,6 +5,7 @@
 package pool
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -385,5 +386,86 @@ func TestCreditFloorStickyBlockedByCatalogRate(t *testing.T) {
 	p.SetCredits("poor", 500, 0)
 	if a := p.PickByUIDForModel("poor", "kimi-k3-1"); a == nil {
 		t.Fatal("回血越过 floor 后粘性号应恢复可选，got nil")
+	}
+}
+
+// TestCreditFloorFractionalCreditRealtime 小数 usage.credit 逐笔累计：旧
+// int64(credit+0.5) 把 0.3 四舍五入成 0，积分保底永远等不到触发；
+// 现在累计满 1 即扣，估算 101→99.8 时立即拦。
+func TestCreditFloorFractionalCreditRealtime(t *testing.T) {
+	withNoPickGap(t)
+	p := New("")
+	p.SetCostExploreInterval(0)
+	p.SetCreditFloor(100)
+	p.SetRandomSource(func(n int64) int64 { return 0 })
+	p.Add(&auth.Auth{UID: "edge"})
+	p.SetCredits("edge", 101, 0)
+	for i := 0; i < 3; i++ {
+		p.NoteModelCost("edge", "paid-model", 0.3, 1000)
+	}
+	if a := p.PickExcludingForRealm(nil, "paid-model", ""); a == nil || a.UID != "edge" {
+		t.Fatalf("3×0.3 后估算 100.1 仍应放行，got %v", a)
+	}
+	p.NoteModelCost("edge", "paid-model", 0.3, 1000) // 估算 99.8 < 100
+	if a := p.PickExcludingForRealm(nil, "paid-model", ""); a != nil {
+		t.Fatalf("第 4 笔后估算 99.8 < floor 应立即拦住，got %v", a.UID)
+	}
+}
+
+// TestCreditLowHookFiresOnFloorCross 本地估算跌破积分保底 → 触发云端余额刷新回调（节流）。
+func TestCreditLowHookFiresOnFloorCross(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCreditFloor(100)
+	p.SetCredits("u1", 101, 0)
+	var got []string
+	p.SetCreditLowHook(func(uid string) { got = append(got, uid) })
+	for i := 0; i < 3; i++ {
+		p.NoteModelCost("u1", "m", 0.3, 1000)
+	}
+	if len(got) != 0 {
+		t.Fatalf("估算 100.1 未跌破 floor 不应触发: %v", got)
+	}
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	if len(got) != 1 || got[0] != "u1" {
+		t.Fatalf("跌破 floor 应触发一次云端余额刷新回调: %v", got)
+	}
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	if len(got) != 1 {
+		t.Fatalf("同一账号 30s 内应节流，got %v", got)
+	}
+}
+
+// TestCreditFracPersists 小数零头随 state.json 持久化，重启后不丢。
+func TestCreditFracPersists(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "state.json")
+	p := New(fp)
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 100, 0)
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	p.Flush()
+
+	p2 := New(fp)
+	p2.Add(&auth.Auth{UID: "u1"})
+	p2.mu.RLock()
+	got := p2.byUID["u1"].creditsFrac
+	p2.mu.RUnlock()
+	if got < 0.29 || got > 0.31 {
+		t.Fatalf("重启后 creditsFrac=%v want 0.3", got)
+	}
+}
+
+// TestCreditFracResetByAuthoritativeBalance 权威余额覆盖时零头作废。
+func TestCreditFracResetByAuthoritativeBalance(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	p.SetCredits("u1", 100, 0)
+	p.NoteModelCost("u1", "m", 0.3, 1000)
+	p.SetCredits("u1", 100, 0)
+	p.mu.RLock()
+	got := p.byUID["u1"].creditsFrac
+	p.mu.RUnlock()
+	if got != 0 {
+		t.Fatalf("SetCredits 后 creditsFrac=%v want 0", got)
 	}
 }

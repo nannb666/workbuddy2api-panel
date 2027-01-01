@@ -97,6 +97,11 @@ type Scheduler struct {
 	// 供面板「到期提醒」标注数据年龄：卡片展示的是这份快照，必须让年龄可读，
 	// 否则界面 5 秒轮询会让人误以为数据也是 5 秒级新鲜。
 	lastBalanceRefresh atomic.Int64
+
+	// lowRefreshMu / lowRefreshInFlight 保护低余额触发的单号异步余额刷新去重，
+	// 避免同一账号在刷新在途时被多个请求反复触发。
+	lowRefreshMu       sync.Mutex
+	lowRefreshInFlight map[string]bool
 }
 
 // New 构建。
@@ -764,6 +769,64 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	s.lastBalanceRefresh.Store(time.Now().UnixNano())
 }
 
+// RefreshBalanceAsync 本地估算余额跌破积分保底时，异步向云端查询一次真实余额。
+// 由 pool.SetCreditLowHook 装配到 NoteModelCost；调用方已按账号做 30 秒节流。
+// 同账号在途去重，避免多个请求同时触发重复查询；失败只记日志，不阻塞聊天请求。
+func (s *Scheduler) RefreshBalanceAsync(uid string) {
+	if uid == "" || s.cfg.Pool == nil || s.cfg.Upstream == nil {
+		return
+	}
+	st, ok := s.cfg.Pool.Status(uid)
+	if !ok || st.Disabled {
+		return
+	}
+	a := s.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		return
+	}
+	s.lowRefreshMu.Lock()
+	if s.lowRefreshInFlight == nil {
+		s.lowRefreshInFlight = make(map[string]bool)
+	}
+	if s.lowRefreshInFlight[uid] {
+		s.lowRefreshMu.Unlock()
+		return
+	}
+	s.lowRefreshInFlight[uid] = true
+	s.lowRefreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.lowRefreshMu.Lock()
+			delete(s.lowRefreshInFlight, uid)
+			s.lowRefreshMu.Unlock()
+		}()
+		expiringSoon := s.ExpiringSoonWindow()
+		remain, total, expiring, earliestAt, earliestRemaining, buckets, err := s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+		if err != nil {
+			var ue *upstream.Error
+			if errors.As(err, &ue) && ue.Status == http.StatusUnauthorized {
+				if s.verify401(a) == upstream.VerifyAlive {
+					remain, total, expiring, earliestAt, earliestRemaining, buckets, err = s.cfg.Upstream.UserResourceSnapshot(a, expiringSoon)
+				}
+			}
+			if err != nil {
+				log.Printf("balance low-refresh %s: %v", logfmt.Label(uid, a.Nickname), err)
+				return
+			}
+		}
+		s.cfg.Pool.ReenableIfCredits(uid, remain, total)
+		s.cfg.Pool.SetCreditsSnapshot(uid, pool.CreditsSnapshot{
+			Remain:            remain,
+			Total:             total,
+			Expiring:          expiring,
+			EarliestAt:        earliestAt,
+			EarliestRemaining: earliestRemaining,
+			ExpiryBuckets:     poolExpiryBuckets(buckets),
+		})
+	}()
+}
+
 // BalanceProgress 单号余额刷新进度（面板「刷新全部余额」进度条使用）。
 type BalanceProgress struct {
 	UID      string
@@ -846,7 +909,7 @@ func (s *Scheduler) StartBalanceRefresh(ctx context.Context, interval time.Durat
 	go func() {
 		// 启动即刷一轮：进程重启（含升级到带按日批次的版本）后旧 state 可能没有
 		// credits_expiry_buckets；不等第一个 ticker，首页快照就能拿到与「检查」
-		// 同口径的完整数据，避免升级后前 5 分钟仍显示旧口径。
+		// 同口径的完整数据，避免升级后前一个刷新周期仍显示旧口径。
 		s.RunBalanceRefreshNow()
 		var logged time.Duration
 		for {

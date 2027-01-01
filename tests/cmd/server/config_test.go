@@ -475,7 +475,7 @@ func TestBalanceRefreshDefaults(t *testing.T) {
 	if err := c.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Schedule.BalanceRefreshEnabled || c.BalanceRefreshInterval != 5*time.Minute {
+	if !c.Schedule.BalanceRefreshEnabled || c.BalanceRefreshInterval != 30*time.Minute {
 		t.Errorf("default balance refresh: enabled=%v interval=%v", c.Schedule.BalanceRefreshEnabled, c.BalanceRefreshInterval)
 	}
 	// 显式配置 10 分钟
@@ -504,7 +504,7 @@ func TestBalanceRefreshDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c4.BalanceRefreshInterval != 5*time.Minute {
+	if c4.BalanceRefreshInterval != 30*time.Minute {
 		t.Errorf("fallback interval=%v want 30m", c4.BalanceRefreshInterval)
 	}
 }

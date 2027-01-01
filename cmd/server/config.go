@@ -149,7 +149,7 @@ type Config struct {
 		// 余额后台周期刷新：两次签到时点之间 credits 也能保持新鲜（面板/状态观测用）。
 		// 解冻语义同签到（余额 > 0 的冷却账号自动解冻），但不做签到不刷 token。
 		BalanceRefreshEnabled bool `json:"balance_refresh_enabled"` // 缺省 true；false = 关闭
-		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"` // 缺省 5；<=0 回落 5
+		BalanceRefreshMinutes int  `json:"balance_refresh_minutes"` // 缺省 30；<=0 回落 30
 
 		// 任务补领清扫（issue #174）：周期把「已达标但未领奖」的成长任务领掉——
 		// 这条链路此前完全缺失（成长队列要求有自动动作、一键完成对达标任务直接跳过），
@@ -381,7 +381,7 @@ func Default() *Config {
 	c.Schedule.KeepaliveEnabled = true
 	c.Schedule.BlackcatEnabled = true
 	c.Schedule.BalanceRefreshEnabled = true
-	c.Schedule.BalanceRefreshMinutes = 5
+	c.Schedule.BalanceRefreshMinutes = 30
 	c.Schedule.TaskSweepEnabled = true
 	c.Schedule.TaskSweepMinutes = 15
 	c.Schedule.TaskSlotJitter = "5m"
@@ -776,10 +776,10 @@ func (c *Config) normalize() error {
 	if len(c.Schedule.GrowthHours) == 0 {
 		c.Schedule.GrowthHours = []int{1}
 	}
-	// 余额后台刷新：启用时 minutes<=0 回落默认 5；关闭时 interval 保持 0（不启动）。
+	// 余额后台刷新：启用时 minutes<=0 回落默认 30；关闭时 interval 保持 0（不启动）。
 	if c.Schedule.BalanceRefreshEnabled {
 		if c.Schedule.BalanceRefreshMinutes <= 0 {
-			c.Schedule.BalanceRefreshMinutes = 5
+			c.Schedule.BalanceRefreshMinutes = 30
 		}
 		c.BalanceRefreshInterval = time.Duration(c.Schedule.BalanceRefreshMinutes) * time.Minute
 	}

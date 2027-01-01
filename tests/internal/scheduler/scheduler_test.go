@@ -446,6 +446,30 @@ func TestRunBalanceRefreshNowUpdatesCreditsAndRevives(t *testing.T) {
 	}
 }
 
+// TestRefreshBalanceAsyncUpdatesCredits 低余额钩子触发单号异步刷新：成功写回权威余额。
+func TestRefreshBalanceAsyncUpdatesCredits(t *testing.T) {
+	f := &fakeUpstream{resourceRemain: 88}
+	srv := f.server()
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.SetCredits("u1", 1, 0)
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+	s.RefreshBalanceAsync("u1")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, _ := p.Status("u1"); st.Credits == 88 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st, _ := p.Status("u1")
+	t.Fatalf("异步余额刷新未写回: credits=%d", st.Credits)
+}
+
 // TestNextWakeGrowthSlot 成长任务自动排程已取消：growth 不再进 nextWake 候选。
 func TestNextWakeGrowthSlot(t *testing.T) {
 	s := New(Config{GrowthHours: []int{1}})

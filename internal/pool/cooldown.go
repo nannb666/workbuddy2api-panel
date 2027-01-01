@@ -17,6 +17,7 @@ func (p *Pool) SetCredits(uid string, credits, total int64) {
 	if e, ok := p.byUID[uid]; ok {
 		e.credits = credits
 		e.creditsTotal = total
+		e.creditsFrac = 0
 		e.creditsObserved = true
 		p.dirty.Store(true)
 	}
@@ -133,6 +134,7 @@ func (p *Pool) SetCreditsSnapshot(uid string, s CreditsSnapshot) {
 	}
 	e.credits = credits
 	e.creditsTotal = s.Total
+	e.creditsFrac = 0
 	e.creditsObserved = true
 	e.creditsExpiring = expiring
 	e.creditsEarliestExpiry = earliestAt
@@ -469,6 +471,6 @@ func nextDay4AM(now time.Time) time.Time {
 // ReenableIfCredits 签到/余额刷新后解冻：仅当 remain > 0 且账号非禁用时，解冻
 // **余额耗尽冷却**（CoolHard）。软限流（CoolSoft）与模型级台账（modelCooldowns）
 // 不在此清除——它们的恢复证据是上游重置墙钟到期，不是余额恢复（余额刷新周期
-// 任务每 5 分钟到达这里，全清会把限流冷却实际寿命压到一个刷新周期内）。
+// 任务到达这里，全清会把限流冷却实际寿命压到一个刷新周期内）。
 // 注意：不碰熔断器——熔断到期（breakerUntil 过期）或下次 chat 成功（NoteSuccess）才恢复。
 // reviveCoolingLocked 已迁至 transition.go（状态机迁移唯一权威实现）。
