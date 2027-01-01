@@ -25,6 +25,8 @@ type Snapshot struct {
 	// PreferredRealm 裸模型名的首选域（pool.preferred_realm）："cn"/"global"。
 	// 空串按 "cn" 解释（与 config.normalize 的兜底一致）。热改安全。
 	PreferredRealm string
+	// ModelFamilyFallback 同系列模型自动回退（pool.model_family_fallback）。热改安全。
+	ModelFamilyFallback bool
 	// PromptMode / PromptText 提示词模式与文本（custom/append 使用）。
 	PromptMode string
 	PromptText string

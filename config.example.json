@@ -96,7 +96,8 @@
     },
     "credit_floor": 100,
     "cross_domain_fallback": false,
-    "preferred_realm": "cn"
+    "preferred_realm": "cn",
+    "model_family_fallback": false
   },
   "session_sticky": {
     "enabled": true,

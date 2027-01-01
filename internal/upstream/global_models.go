@@ -88,6 +88,18 @@ func (c *Client) FetchGlobalModels(a *auth.Auth) []string {
 	return names
 }
 
+// GlobalModelNamesCached 只读 global 模型名缓存，不探测、不选号、无副作用。
+// 供同系列模型回退的候选链构造使用（不能调用 FetchGlobalModels：其内部会
+// PickExcludingForRealm 选探测账号，会把 lastUsed/usedSeq 推进，干扰真实选号）。
+func (c *Client) GlobalModelNamesCached() []string {
+	if c == nil {
+		return nil
+	}
+	c.globalModels.Lock()
+	defer c.globalModels.Unlock()
+	return append([]string(nil), c.globalModels.names...)
+}
+
 // FetchGlobalModelInfos 探测 global 账号的模型目录并返回全字段 ModelInfo 列表。
 // 与 FetchGlobalModels 共享同一次探测与缓存（names + infos 一体落缓存）：
 // 对象形态 200 → 全字段条目；窄表形态 / 探测失败 / 负缓存 / 非 global 路由账号

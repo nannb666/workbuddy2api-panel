@@ -1267,6 +1267,36 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
 
+	// 同系列模型自动回退：主模型在全池无可用容量时，按候选链尝试下一个
+	// 同族模型（官方 ModelRateLimitCap / 模型 ID 后缀同族）。原模型始终第一；
+	// 账号优先级仍由原有 PickExcludingForRealm / PickExcludingForModelRealms 决定。
+	modelFallbackChain := h.modelFamilyFallbackChain(realm, bareModel, crossRealm)
+	modelFallbackIdx := 0
+	tryModelFamilyFallback := func() bool {
+		if modelFallbackIdx+1 >= len(modelFallbackChain) {
+			return false
+		}
+		next := modelFallbackChain[modelFallbackIdx+1]
+		modelFallbackIdx++
+		log.Printf("INFO: [server] model family fallback: %s -> %s (realm=%s)", bareModel, next, realm)
+		bareModel = next
+		body = rewriteModel(body, bareModel)
+		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)
+		st.model = bareModel
+		tried = map[string]bool{}
+		lastErr = nil
+		modelBlock = pool.ModelBlockStatus{}
+		rescueModel = bareModel
+		rescueKeyValue = ""
+		rescueSteps = nil
+		rescueStage, rescueAttempts = 0, 0
+		rescueRemembered, rescueInvalidated = false, false
+		toolStripApplied, sanitizeRescueApplied = false, false
+		releaseHeld()
+		return true
+	}
+
+modelAttemptLoop:
 	for i := 0; i < h.cfg.MaxRotate; i++ {
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 并发未满），否则普通轮换。
 		var acct *auth.Auth
@@ -1331,6 +1361,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				}
 				waitedAcquired = true
 			} else {
+				if tryModelFamilyFallback() {
+					i = -1 // 新模型重新给 MaxRotate 次换号预算
+					continue
+				}
 				st.status = http.StatusServiceUnavailable
 				break
 			}
@@ -1790,6 +1824,13 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
 		}
 		return
+	}
+	// 轮转预算耗尽时，若当前模型已无任何可服务容量，再尝试同系列下一个候选。
+	// 仅看"有没有容量"而不是最后一条错误类型：6004/11102 冷却、积分保底、全池
+	// 账号级冷却都让 hasHealthyForRequestModel=false；账号级冷却换模型也没用，
+	// 但最多把候选链扫完，不改变既有错误语义。
+	if r.Context().Err() == nil && !h.hasHealthyForRequestModel(realm, bareModel, crossRealm) && tryModelFamilyFallback() {
+		goto modelAttemptLoop
 	}
 	// 末端错误透传（error-passthrough）：上游返回的错误原样透传，不再规范化成固定文案。
 	// 上游返回（*upstream.Error）→ error.message 装**上游 body 原文**（code/msg/

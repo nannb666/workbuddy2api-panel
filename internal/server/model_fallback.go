@@ -1,0 +1,195 @@
+package server
+
+import (
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// 同系列模型自动回退：把同一个基座模型的免费/付费/区域/高速变体归为一族。
+//
+// 判定以官方 /v3/config productFeaturesConfig.ModelRateLimitCap.lines 的
+// freeId → paidId 为准（allowPaidSwitch=true 的条目）；没有官方映射时，再按
+// 模型 ID 去掉 -paid / -free / -sg / -highspeed 后缀做同族判定。不做「按最后
+// 一个 - 切前缀」这种会误伤 GPT/GLM 等真实型号的猜测。
+var modelFamilyVariantSuffixes = []string{"paid", "free", "sg", "highspeed"}
+
+// modelFamilyKey 返回模型 ID 的同族键；没有已知变体后缀时就是小写模型 ID 本身。
+func modelFamilyKey(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	for {
+		i := strings.LastIndexByte(s, '-')
+		if i <= 0 {
+			return s
+		}
+		suffix := s[i+1:]
+		matched := false
+		for _, v := range modelFamilyVariantSuffixes {
+			if suffix == v {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return s
+		}
+		s = s[:i]
+	}
+}
+
+type modelFamilyCandidate struct {
+	id        string
+	hasRate   bool
+	rate      float64
+	sameRealm bool
+}
+
+// modelFamilyFallbackChain 返回本次请求的同系列候选模型链（包含原模型，原模型永远第一）。
+// 只在 pool.model_family_fallback=true 时启用；关闭 / 没有候选时返回 nil。
+//
+// 候选范围按现有跨域规则：显式 cn:/global: 前缀只在本域找；裸名开启
+// cross_domain_fallback 时两域都可以找。候选排序：生效倍率从低到高（0x 免费在前），
+// 同倍率时当前域优先；不改变原模型的账号优先级选号逻辑——每个候选仍走
+// PickExcludingForRealm / PickExcludingForModelRealms，账号优先级规则原样保留。
+func (h *Handler) modelFamilyFallbackChain(realm, requested string, crossRealm bool) []string {
+	live := h.loadLive()
+	if !live.ModelFamilyFallback || requested == "" || h.cfg.Upstream == nil {
+		return nil
+	}
+	allowed := map[string]bool{}
+	if realm == "global" {
+		allowed["global"] = true
+	} else {
+		allowed["cn"] = true
+	}
+	if crossRealm && h.cfg.GlobalEnabled {
+		allowed["cn"] = true
+		allowed["global"] = true
+	}
+
+	cands := make(map[string]*modelFamilyCandidate)
+	add := func(r, id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, hidden := live.HiddenModels[r+":"+id]; hidden {
+			return
+		}
+		rateStr := strings.TrimSpace(h.cfg.Upstream.ModelRate(r, id))
+		rate, rateOK := 0.0, false
+		if rateStr != "" {
+			if v, err := strconv.ParseFloat(rateStr, 64); err == nil {
+				rate, rateOK = v, true
+			}
+		}
+		c := cands[id]
+		if c == nil {
+			c = &modelFamilyCandidate{id: id}
+			cands[id] = c
+		}
+		if rateOK && (!c.hasRate || rate < c.rate) {
+			c.rate, c.hasRate = rate, true
+		}
+		if r == realm {
+			c.sameRealm = true
+		}
+	}
+	if allowed["cn"] {
+		for _, mi := range h.fetchDynamicModels() {
+			add("cn", mi.ID)
+		}
+	}
+	if allowed["global"] {
+		ids := h.globalModelIDsForFamilyFallback()
+		for _, id := range ids {
+			add("global", id)
+		}
+	}
+	// 官方 ModelRateLimitCap 的 freeId → paidId 关系：即便付费目标未出现在当前
+	// 目录（或目录刚刷新失败），也把它作为强候选补进来；是否真能服务仍由选号决定。
+	capFamily := map[string]bool{}
+	for r := range allowed {
+		if paid := strings.TrimSpace(h.cfg.Upstream.ModelRateLimitPaid(r, requested)); paid != "" {
+			capFamily[paid] = true
+			add(r, paid)
+		}
+	}
+
+	family := modelFamilyKey(requested)
+	alts := make([]*modelFamilyCandidate, 0, len(cands))
+	for id, c := range cands {
+		if id == requested {
+			continue
+		}
+		if modelFamilyKey(id) != family && !capFamily[id] {
+			continue
+		}
+		alts = append(alts, c)
+	}
+	sort.SliceStable(alts, func(i, j int) bool {
+		a, b := alts[i], alts[j]
+		if a.hasRate != b.hasRate {
+			return a.hasRate
+		}
+		if a.hasRate && a.rate != b.rate {
+			return a.rate < b.rate
+		}
+		if a.sameRealm != b.sameRealm {
+			return a.sameRealm
+		}
+		return a.id < b.id
+	})
+	chain := make([]string, 0, 1+len(alts))
+	chain = append(chain, requested)
+	for _, c := range alts {
+		chain = append(chain, c.id)
+	}
+	if len(chain) <= 1 {
+		return nil
+	}
+	return chain
+}
+
+// globalModelIDsForFamilyFallback 只读 global 模型目录，不调用
+// fetchGlobalModels（后者会 PickExcludingForRealm 选探测账号、推进 lastUsed/
+// usedSeq，干扰真实选号）。缓存为空时用一个现成 global 账号的
+// FetchGlobalModelInfos 触发一次目录探测（不再选号）。
+func (h *Handler) globalModelIDsForFamilyFallback() []string {
+	if names := h.cfg.Upstream.GlobalModelNamesCached(); len(names) > 0 {
+		return names
+	}
+	if h.cfg.Pool == nil {
+		return nil
+	}
+	for _, st := range h.cfg.Pool.List() {
+		if st.Realm != "global" {
+			continue
+		}
+		a := h.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		infos := h.cfg.Upstream.FetchGlobalModelInfos(a)
+		ids := make([]string, 0, len(infos))
+		for _, mi := range infos {
+			ids = append(ids, mi.ID)
+		}
+		if len(ids) > 0 {
+			return ids
+		}
+	}
+	return nil
+}
+
+// hasHealthyForRequestModel 报告当前请求可用的模型容量（和选号路径同口径）：
+// 有任一账号 healthyForModel 且未被积分保底/模型冷却拦住。
+func (h *Handler) hasHealthyForRequestModel(realm, model string, crossRealm bool) bool {
+	if h.cfg.Pool.HasHealthyForModelRealm(model, realm) {
+		return true
+	}
+	if crossRealm && h.cfg.GlobalEnabled {
+		return h.cfg.Pool.HasHealthyForModelRealm(model, otherRealm(realm))
+	}
+	return false
+}

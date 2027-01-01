@@ -2352,6 +2352,7 @@ const CFG_MAP = {
   models_bare_ids: ['models', 'bare_ids'],
   preferred_realm: ['pool', 'preferred_realm'],
   cross_domain_fallback: ['pool', 'cross_domain_fallback'],
+  model_family_fallback: ['pool', 'model_family_fallback'],
   ttl: ['session_sticky', 'ttl'],
   timeout_seconds: ['upstream', 'timeout_seconds'], header_timeout_seconds: ['upstream', 'header_timeout_seconds'],
   idle_timeout_seconds: ['upstream', 'idle_timeout_seconds'], user_agent: ['upstream', 'user_agent'],

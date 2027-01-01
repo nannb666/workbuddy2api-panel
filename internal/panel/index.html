@@ -1403,6 +1403,10 @@ socks5://user:pass@host:port"></textarea></label>
             <div class="switch"><span class="lb">裸名跨域回退</span>
               <input type="checkbox" name="cross_domain_fallback"></div>
             <div class="hint">开启后，首选域选不到可用账号（冷却 / 熔断 / 并发占满 / 该模型被 11102 拉黑）时改用另一域再选一次；跨域会消耗另一域的额度。显式前缀永不回退。立即生效。</div>
+            <div class="hr"></div>
+            <div class="switch"><span class="lb">同系列模型自动回退</span>
+              <input type="checkbox" name="model_family_fallback"></div>
+            <div class="hint">开启后，当前模型在所有可用账号上都不可服务（6004 模型级限流 / 11102 模型不可用 / 积分保底 / 无可用号）时，按同系列候选模型继续尝试：如 hy4.1-flash → hy4.1-flash-paid，deepseek-v4.1-flash → deepseek-v4.1-flash-sg。候选取官方 ModelRateLimitCap 的免费→付费映射，并按模型 ID 去掉 -paid / -free / -sg / -highspeed 后缀归为同族；原模型永远第一顺位，其余按生效积分倍率从低到高。仍遵循账号优先级与跨域规则，默认关闭，立即生效。</div>
           </div>
         </div>
 

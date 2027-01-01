@@ -818,6 +818,10 @@ type Client struct {
 	// modelRates 缓存各模型当前生效积分倍率（规范化数值，如 "0.5"）。
 	// 与 efforts 共用 realm 分层和锁；每次成功刷新模型目录时整体替换对应域。
 	modelRates map[string]map[string]string
+	// modelRateLimitCaps 缓存 /v3/config productFeaturesConfig.ModelRateLimitCap.lines
+	// 的免费→付费模型映射（allowPaidSwitch=true 的条目）。同 realm 分桶；
+	// 仅用于同系列模型回退的官方候选关系，不参与价格计算。与 efforts 共用锁。
+	modelRateLimitCaps map[string]map[string]string
 
 	// globalModels 缓存 global 模型名目录探测结果（成功 ∩ 静态 overlay；
 	// 1h TTL + 5min 负缓存），见 global_models.go。按实例持有，测试新建 Client 即隔离。
@@ -2162,6 +2166,46 @@ func (c *Client) storeModelRates(realm string, infos []ModelInfo) {
 	c.modelRates[realmKey(realm)] = rates
 }
 
+// storeModelRateLimitCaps 写入官方 ModelRateLimitCap 免费→付费映射。
+// 只收 allowPaidSwitch=true 且 freeId != paidId 的条目；空列表不覆盖旧缓存。
+func (c *Client) storeModelRateLimitCaps(realm string, lines []ModelRateLimitCapLine) {
+	if len(lines) == 0 {
+		return
+	}
+	c.effortsMu.Lock()
+	defer c.effortsMu.Unlock()
+	if c.modelRateLimitCaps == nil {
+		c.modelRateLimitCaps = make(map[string]map[string]string)
+	}
+	bucket := c.modelRateLimitCaps[realmKey(realm)]
+	if bucket == nil {
+		bucket = make(map[string]string)
+		c.modelRateLimitCaps[realmKey(realm)] = bucket
+	}
+	for _, ln := range lines {
+		if !ln.AllowPaidSwitch {
+			continue
+		}
+		freeID := strings.TrimSpace(ln.FreeID)
+		paidID := strings.TrimSpace(ln.PaidID)
+		if freeID == "" || paidID == "" || freeID == paidID {
+			continue
+		}
+		bucket[freeID] = paidID
+	}
+}
+
+// ModelRateLimitPaid 返回官方 ModelRateLimitCap 给出的免费模型对应付费模型；
+// 无映射/未加载返回空串。仅用于同系列模型回退候选，不是价格或计费依据。
+func (c *Client) ModelRateLimitPaid(realm, model string) string {
+	if c == nil || model == "" {
+		return ""
+	}
+	c.effortsMu.RLock()
+	defer c.effortsMu.RUnlock()
+	return c.modelRateLimitCaps[realmKey(realm)][model]
+}
+
 // ModelRate 返回最近成功刷新的指定域模型生效倍率；未知返回空串。
 func (c *Client) ModelRate(realm, model string) string {
 	if c == nil || model == "" {
@@ -2195,11 +2239,21 @@ func v3ConfigDomain(a *auth.Auth, chatBase string) string {
 	return "copilot.tencent.com"
 }
 
+// ModelRateLimitCapLine 是 /v3/config productFeaturesConfig.ModelRateLimitCap.lines
+// 的一条官方免费→付费切换关系（allowPaidSwitch 才表示可用）。
+type ModelRateLimitCapLine struct {
+	DisplayName     string `json:"displayName"`
+	FreeID          string `json:"freeId"`
+	PaidID          string `json:"paidId"`
+	AllowPaidSwitch bool   `json:"allowPaidSwitch"`
+}
+
 // v3ConfigResult /v3/config 解析结果：Models 保留上游数组顺序（官方侧边栏顺序
 // 另有 agents.cli.models，由 CLIModels 单独返回）。
 type v3ConfigResult struct {
-	Models    []ModelInfo
-	CLIModels []string
+	Models        []ModelInfo
+	CLIModels     []string
+	RateLimitCaps []ModelRateLimitCapLine
 }
 
 // fetchV3ConfigModelMap 兼容旧调用（global 探测按 UA 多路取并集）：转成 map。
@@ -2288,6 +2342,9 @@ func (c *Client) fetchV3Config(a *auth.Auth, ua string) (*v3ConfigResult, error)
 						TargetModelID string `json:"targetModelId"`
 					} `json:"banners"`
 				} `json:"ModelTrialBanner"`
+				ModelRateLimitCap struct {
+					Lines []ModelRateLimitCapLine `json:"lines"`
+				} `json:"ModelRateLimitCap"`
 			} `json:"productFeaturesConfig"`
 			ModelPromotions []v3ModelPromotion `json:"modelPromotions"`
 		} `json:"data"`
@@ -2336,6 +2393,11 @@ func (c *Client) fetchV3Config(a *auth.Auth, ua string) (*v3ConfigResult, error)
 	}
 	// 挂当前优惠（modelPromotions）：Credits 字段是**牌价**，Promo* 是生效价与展示。
 	applyModelPromotions(out, env.Data.ModelPromotions)
+	// 官方免费→付费模型切换表（ModelRateLimitCap）：缓存到当前账号的 realm 桶。
+	// 同系列回退只把它当"官方同模型关系"参考；字段缺失/为空不覆盖既有缓存。
+	if a != nil {
+		c.storeModelRateLimitCaps(a.Realm(), env.Data.ProductFeaturesConfig.ModelRateLimitCap.Lines)
+	}
 	// 用挂完优惠的 map 回填有序列表（applyModelPromotions 只改 Promo* 字段）。
 	for i := range ordered {
 		if mi, ok := out[ordered[i].ID]; ok {
@@ -2352,7 +2414,7 @@ func (c *Client) fetchV3Config(a *auth.Auth, ua string) (*v3ConfigResult, error)
 	if len(ordered) == 0 {
 		return nil, fmt.Errorf("v3/config returned empty models")
 	}
-	return &v3ConfigResult{Models: ordered, CLIModels: cli}, nil
+	return &v3ConfigResult{Models: ordered, CLIModels: cli, RateLimitCaps: env.Data.ProductFeaturesConfig.ModelRateLimitCap.Lines}, nil
 }
 
 // UserResource 查询账号积分余额与总额度（所有套餐聚合）。remain 负值钳 0；
