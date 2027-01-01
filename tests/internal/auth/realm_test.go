@@ -32,6 +32,23 @@ func TestRealmExplicitGlobal(t *testing.T) {
 	}
 }
 
+func TestRealmExplicitIntlAlias(t *testing.T) {
+	withGlobalEnabled(t)
+	// 外部导出（cockpit tools 等）把国际版写 intl：内部按 global 判，不能当 cn。
+	a := &Auth{realm: "intl", Domain: "www.workbuddy.ai"}
+	if got := a.Realm(); got != "global" {
+		t.Errorf("Realm()=%q want global", got)
+	}
+	if !a.IsGlobal() {
+		t.Error("IsGlobal()=false want true")
+	}
+	// BackfillRealm 应把旧别名就地规范成内部 global。
+	changed, got := a.BackfillRealm()
+	if !changed || got != "global" || a.RealmStored() != "global" {
+		t.Errorf("BackfillRealm changed=%v got=%q stored=%q", changed, got, a.RealmStored())
+	}
+}
+
 func TestRealmExplicitCN(t *testing.T) {
 	a := &Auth{realm: "cn"}
 	if got := a.Realm(); got != "cn" {
@@ -262,6 +279,8 @@ func TestResolveRealm(t *testing.T) {
 	}{
 		{"global", "www.codebuddy.cn", "global"}, // 显式优先：cn domain 也写 global
 		{"cn", "www.workbuddy.ai", "cn"},         // 显式优先：global domain 也写 cn
+		{"intl", "www.workbuddy.ai", "global"},   // 外部导出常用 intl 别名 → global
+		{"INTL", "www.codebuddy.cn", "global"},   // 别名不区分大小写
 		{"", "www.workbuddy.ai", "global"},       // 缺省按 domain 推断
 		{"", "workbuddy.ai", "global"},
 		{"", "codebuddy.cn", "cn"},

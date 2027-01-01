@@ -149,17 +149,31 @@ func (a *Auth) realmLocked() string {
 	if !globalEnabled.Load() {
 		return "cn"
 	}
-	if strings.TrimSpace(a.realm) == "global" || isGlobalDomain(a.Domain) {
+	if normalizeRealmAlias(a.realm) == "global" || isGlobalDomain(a.Domain) {
 		return "global"
 	}
 	return "cn"
 }
 
-// ResolveRealm 归一化 realm（cn/global）：显式非空优先，否则按原始 domain 推断
-// （isGlobalDomain）。不受逃生门影响（逃生门是路由锁，不应影响标识判定）；
-// domain 也为空 → "cn"（老 CN 凭证零回归）。
+// normalizeRealmAlias 统一外部导入常见的 realm 别名：
+// cockpit tools 等导出把国际版写成 "intl"，内部统一规范为 "global"；
+// 小写化与去空格一并在此处理，避免 "Global" / " intl " 这类值判错域。
+func normalizeRealmAlias(raw string) string {
+	r := strings.ToLower(strings.TrimSpace(raw))
+	switch r {
+	case "intl", "international":
+		return "global"
+	case "domestic":
+		return "cn"
+	}
+	return r
+}
+
+// ResolveRealm 归一化 realm（cn/global）：显式非空优先（含 intl/global 等别名），
+// 否则按原始 domain 推断（isGlobalDomain）。不受逃生门影响（逃生门是路由锁，
+// 不应影响标识判定）；domain 也为空 → "cn"（老 CN 凭证零回归）。
 func ResolveRealm(explicit, domain string) string {
-	if r := strings.TrimSpace(explicit); r != "" {
+	if r := normalizeRealmAlias(explicit); r != "" {
 		return r
 	}
 	if isGlobalDomain(domain) {
@@ -177,8 +191,14 @@ func ResolveRealm(explicit, domain string) string {
 func (a *Auth) BackfillRealm() (bool, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if strings.TrimSpace(a.realm) != "" {
-		return false, a.realm
+	if raw := strings.TrimSpace(a.realm); raw != "" {
+		// 已落盘旧文件可能写 intl 等外部别名：顺手归一为内部 canonical global。
+		r := normalizeRealmAlias(raw)
+		if r != raw {
+			a.realm = r
+			return true, r
+		}
+		return false, r
 	}
 	r := ResolveRealm("", a.Domain)
 	a.realm = r
@@ -199,7 +219,8 @@ func BackfillRealmFor(a *Auth, realm string) (bool, error) {
 	if a == nil {
 		return false, fmt.Errorf("nil auth")
 	}
-	switch strings.TrimSpace(realm) {
+	realm = normalizeRealmAlias(realm)
+	switch realm {
 	case "cn", "global":
 	default:
 		return false, fmt.Errorf("realm must be cn/global, got %q", realm)
@@ -423,13 +444,12 @@ func LoadDir(dir string) ([]*Auth, error) {
 				logfmt.Label(a.UID, a.Nickname), prev, f)
 		}
 		seenUID[a.UID] = f
-		if a.RealmStored() == "" {
-			if changed, r := a.BackfillRealm(); changed {
-				if err := a.SaveAtomic(); err != nil {
-					log.Printf("WARN: auth %s realm backfill save: %v", logfmt.Label(a.UID, a.Nickname), err)
-				} else if r == "global" {
-					log.Printf("auth %s 存量迁移: 补 realm=global（domain=%s）", logfmt.Label(a.UID, a.Nickname), a.Domain)
-				}
+		// 空 realm 补标，intl 等外部别名顺手规范成内部 global；无变化时不写盘。
+		if changed, r := a.BackfillRealm(); changed {
+			if err := a.SaveAtomic(); err != nil {
+				log.Printf("WARN: auth %s realm backfill save: %v", logfmt.Label(a.UID, a.Nickname), err)
+			} else if r == "global" {
+				log.Printf("auth %s 存量迁移: 补 realm=global（domain=%s）", logfmt.Label(a.UID, a.Nickname), a.Domain)
 			}
 		}
 		out = append(out, a)

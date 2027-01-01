@@ -150,6 +150,8 @@ func TestLoadDirBackfillsRealm(t *testing.T) {
 		"workbuddy-c1.json": `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":""},"account":{"uid":"c1"}}`,
 		// 已有 realm 的不因 domain 变化被覆盖：global domain + 显式 cn → 保持 cn
 		"workbuddy-c2.json": `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":"www.workbuddy.ai","realm":"cn"},"account":{"uid":"c2"}}`,
+		// 外部导出的 intl 别名：LoadDir 应规范成内部 global 并落盘。
+		"workbuddy-i1.json": `{"auth":{"accessToken":"at","refreshToken":"r","expiresAt":1,"domain":"www.workbuddy.ai","realm":"intl"},"account":{"uid":"i1"}}`,
 	}
 	for name, body := range fixtures {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -161,10 +163,10 @@ func TestLoadDirBackfillsRealm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if len(list) != 3 {
-		t.Fatalf("want 3 accounts, got %d", len(list))
+	if len(list) != 4 {
+		t.Fatalf("want 4 accounts, got %d", len(list))
 	}
-	want := map[string]string{"g1": "global", "c1": "cn", "c2": "cn"}
+	want := map[string]string{"g1": "global", "c1": "cn", "c2": "cn", "i1": "global"}
 	for _, a := range list {
 		// 内存态已补标识
 		if got := a.RealmStored(); got != want[a.UID] {

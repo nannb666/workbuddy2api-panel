@@ -58,6 +58,17 @@ func TestParseImportFileShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("扁平 intl 别名判 global", func(t *testing.T) {
+		raw := `{"accessToken":"at-intl","refreshToken":"rt-intl","expiresAt":4102444800,"uid":"u-intl","realm":"intl","domain":"www.workbuddy.ai"}`
+		entries, total, errs, err := parseImportFile([]byte(raw))
+		if err != nil || total != 1 || len(errs) != 0 || len(entries) != 1 {
+			t.Fatalf("err=%v total=%d errs=%v entries=%d", err, total, errs, len(entries))
+		}
+		if entries[0].realm != "global" {
+			t.Fatalf("realm=intl + workbuddy.ai 应判 global，得到 %q", entries[0].realm)
+		}
+	})
+
 	t.Run("嵌套对象数组", func(t *testing.T) {
 		second := strings.ReplaceAll(nestedSingle, "u-nested", "u-nested2")
 		raw := "[" + nestedSingle + "," + second + "]"
@@ -231,5 +242,32 @@ func TestImportNestedGlobalRealm(t *testing.T) {
 	}
 	if time.Now().Unix() > a.ExpiresAt {
 		t.Fatalf("expiresAt 解析异常: %d", a.ExpiresAt)
+	}
+}
+
+// TestImportIntlAliasRealm 外部导出 realm=intl 的扁平文件应判 global 并落盘 global。
+func TestImportIntlAliasRealm(t *testing.T) {
+	e := upgNewEnv(t)
+	e.fake.register("u-intl", 5)
+	raw := strings.ReplaceAll(nestedSingle, "u-nested", "u-intl")
+	raw = strings.ReplaceAll(raw, "www.codebuddy.cn", "www.workbuddy.ai")
+	raw = strings.ReplaceAll(raw, `"realm": "cn"`, `"realm": "intl"`)
+	code, body := e.importRaw("auth.json", []byte(raw))
+	if code != http.StatusOK || !strings.Contains(body, `"imported":1`) {
+		t.Fatalf("导入 -> %d %s", code, body)
+	}
+	file, err := os.ReadFile(filepath.Join(e.authDir, "workbuddy-u-intl.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := auth.Parse(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.RealmStored() != "global" {
+		t.Fatalf("realm 应规范为 global，得到 %q", a.RealmStored())
+	}
+	if !a.IsGlobal() {
+		t.Fatal("intl 别名导入后必须判国际版")
 	}
 }
