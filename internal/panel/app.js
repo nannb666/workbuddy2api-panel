@@ -2372,6 +2372,10 @@ const CFG_MAP = {
   prompt_mode: ['prompt', 'mode'], prompt_file: ['prompt', 'file'], prompt_fallback: ['prompt', 'fallback'],
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
+  session_sticky_wait_timeout: ['session_sticky', 'wait_timeout'],
+  session_sticky_max_waiting: ['session_sticky', 'max_waiting'],
+  session_sticky_rebind_on: ['session_sticky', 'rebind_on'],
+  session_sticky_max_entries: ['session_sticky', 'max_entries'],
   restriction_continue: ['upstream', 'restriction_continue'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
@@ -2586,7 +2590,7 @@ function restartFieldLabel(k) { return RESTART_FIELD_LABEL[k] || k; }
    config.go normalize() 的 time.ParseDuration 同口径，脏值在前端就地标红，
    不再等到保存被拒。 */
 const DURATION_RE = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
-const DURATION_FIELDS = ['ttl', 'concurrency_wait_timeout', 'task_slot_jitter', 'task_kind_stagger',
+const DURATION_FIELDS = ['ttl', 'session_sticky_wait_timeout', 'concurrency_wait_timeout', 'task_slot_jitter', 'task_kind_stagger',
   'task_account_delay', 'task_account_jitter'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {

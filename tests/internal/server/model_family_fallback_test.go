@@ -12,6 +12,8 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/session"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
@@ -269,5 +271,141 @@ func TestModelFamilyFallbackCrossRealmLocksCandidateRealm(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paidAuths, []string{"Bearer at-cn"}) {
 		t.Fatalf("paid 候选账号=%v want 只用 CN 账号 at-cn（global 不参与 CN-only 候选）", paidAuths)
+	}
+}
+
+// TestModelFamilyFallbackKeepsStickyBinding 复现并防回归：主模型被 6004 限流、
+// 同族 -sg 可用时，粘性绑定账号必须按候选族校验，不能因为原主模型不可用被误删。
+func TestModelFamilyFallbackKeepsStickyBinding(t *testing.T) {
+	seedModelFamilyCache(t, "deepseek-v4.1-flash", "deepseek-v4.1-flash-paid")
+	var chatAuths []string
+	const globalV3 = `{"code":0,"data":{
+		"models":[{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash"},{"id":"deepseek-v4.1-flash-sg","name":"DeepSeek-V4.1-Flash"}],
+		"agents":[{"name":"cli","models":["deepseek-v4.1-flash","deepseek-v4.1-flash-sg"]}],
+		"productFeaturesConfig":{"ModelRateLimitCap":{"lines":[{"freeId":"deepseek-v4.1-flash","paidId":"deepseek-v4.1-flash-sg","allowPaidSwitch":true}]}}
+	}}`
+	up := &upstream.Client{
+		GlobalEnabled: true,
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(globalV3))}, nil
+			}
+			if strings.Contains(r.URL.Path, "/chat/completions") {
+				chatAuths = append(chatAuths, r.Header.Get("Authorization"))
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sseOK))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":500,"msg":"no"}`))}, nil
+		})},
+		ChatBaseCN:     "https://fake.example",
+		ChatBaseGlobal: "https://fake-global.example",
+	}
+	g1 := &auth.Auth{UID: "g1", AccessToken: "at-g1", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999}
+	g2 := &auth.Auth{UID: "g2", AccessToken: "at-g2", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999}
+	_ = up.FetchGlobalModelInfos(g1)
+	p := testPoolWith(g1, g2)
+	p.SetScheduling(pool.RegionStrategies{Domestic: pool.RoundRobin, International: pool.RoundRobin}, pool.RegionAccountOrder{})
+	p.SetCrossDomainFallback(true)
+	p.SetAccountPriority("g1", 1)
+	p.SetAccountPriority("g2", 1)
+	for _, uid := range []string{"g1", "g2"} {
+		p.CooldownSoftForModel(uid, time.Now().Add(time.Hour), "deepseek-v4.1-flash", "6004 model rate limit")
+	}
+	sess := session.New(session.Config{
+		TTL: time.Hour,
+		AvailableForModel: func(model string) []string {
+			return p.AvailableUIDsForModelRealms(model, "cn", true)
+		},
+		AllocForModel: func(model string) []string {
+			return p.WeightedAvailableUIDsForModelPriority(model, "cn", true)
+		},
+	})
+	h := NewHandler(Config{
+		Pool:          p,
+		Upstream:      up,
+		GlobalEnabled: true,
+		Session:       sess,
+		Live:          livecfg.New(livecfg.Snapshot{APIKey: "test-key", ModelFamilyFallback: true, StickyRebindOn: "any"}),
+	})
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"metadata":{"conversation_id":"sticky-family"},"stream":true}`))
+		req.Header.Set("Authorization", "Bearer test-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d code=%d body=%s", i, rec.Code, rec.Body)
+		}
+	}
+	if len(chatAuths) != 2 || chatAuths[0] == "" || chatAuths[0] != chatAuths[1] {
+		t.Fatalf("same conversation switched account across family fallback: auths=%v", chatAuths)
+	}
+}
+
+// TestModelFamilyFallbackStickyDSHStyle 模拟 DSH pi-ai 无显式会话键的真实请求：
+// 通过 LCP 前缀匹配保持同一账号，而不是每轮重新随机。
+func TestModelFamilyFallbackStickyDSHStyle(t *testing.T) {
+	seedModelFamilyCache(t, "deepseek-v4.1-flash", "deepseek-v4.1-flash-paid")
+	var chatAuths []string
+	const globalV3 = `{"code":0,"data":{
+		"models":[{"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash"},{"id":"deepseek-v4.1-flash-sg","name":"DeepSeek-V4.1-Flash"}],
+		"agents":[{"name":"cli","models":["deepseek-v4.1-flash","deepseek-v4.1-flash-sg"]}],
+		"productFeaturesConfig":{"ModelRateLimitCap":{"lines":[{"freeId":"deepseek-v4.1-flash","paidId":"deepseek-v4.1-flash-sg","allowPaidSwitch":true}]}}
+	}}`
+	up := &upstream.Client{
+		GlobalEnabled: true,
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/v3/config") {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(globalV3))}, nil
+			}
+			if strings.Contains(r.URL.Path, "/chat/completions") {
+				chatAuths = append(chatAuths, r.Header.Get("Authorization"))
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sseOK))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"code":500,"msg":"no"}`))}, nil
+		})},
+		ChatBaseCN:     "https://fake.example",
+		ChatBaseGlobal: "https://fake-global.example",
+	}
+	g1 := &auth.Auth{UID: "g1", AccessToken: "at-g1", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999}
+	g2 := &auth.Auth{UID: "g2", AccessToken: "at-g2", Domain: "www.workbuddy.ai", ExpiresAt: 9999999999}
+	_ = up.FetchGlobalModelInfos(g1)
+	p := testPoolWith(g1, g2)
+	p.SetScheduling(pool.RegionStrategies{Domestic: pool.RoundRobin, International: pool.RoundRobin}, pool.RegionAccountOrder{})
+	p.SetCrossDomainFallback(true)
+	p.SetAccountPriority("g1", 1)
+	p.SetAccountPriority("g2", 1)
+	for _, uid := range []string{"g1", "g2"} {
+		p.CooldownSoftForModel(uid, time.Now().Add(time.Hour), "deepseek-v4.1-flash", "6004 model rate limit")
+	}
+	sess := session.New(session.Config{
+		TTL: time.Hour,
+		AvailableForModel: func(model string) []string {
+			return p.AvailableUIDsForModelRealms(model, "cn", true)
+		},
+		AllocForModel: func(model string) []string {
+			return p.WeightedAvailableUIDsForModelPriority(model, "cn", true)
+		},
+	})
+	h := NewHandler(Config{
+		Pool:          p,
+		Upstream:      up,
+		GlobalEnabled: true,
+		Session:       sess,
+		Live:          livecfg.New(livecfg.Snapshot{APIKey: "test-key", ModelFamilyFallback: true, StickyRebindOn: "any"}),
+	})
+	bodies := []string{
+		`{"model":"deepseek-v4.1-flash","messages":[{"role":"system","content":"You are a coding agent."},{"role":"user","content":"hello"}],"stream":true}`,
+		`{"model":"deepseek-v4.1-flash","messages":[{"role":"system","content":"You are a coding agent."},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"next"}],"stream":true}`,
+	}
+	for i, body := range bodies {
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d code=%d body=%s", i, rec.Code, rec.Body)
+		}
+	}
+	if len(chatAuths) != 2 || chatAuths[0] == "" || chatAuths[0] != chatAuths[1] {
+		t.Fatalf("DSH-style LCP sticky switched account: auths=%v", chatAuths)
 	}
 }

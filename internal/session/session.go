@@ -10,6 +10,7 @@
 package session
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 type entry struct {
 	uid        string
 	lastActive time.Time
+	lru        *list.Element
 }
 
 // Config 路由依赖；Available 返回"可用账号"（healthy 且未占满并发）的有序 uid 列表，
@@ -44,15 +46,21 @@ type Config struct {
 	// AllocForModel 为新会话分配账号时的候选列表；与 AvailableForModel 分离，
 	// 可按账号优先级收敛到最高优先级组。nil 时回落 AvailableForModel（旧行为）。
 	AllocForModel func(model string) []string
+	// MaxEntries 粘性绑定容量上限（LRU 淘汰），<=0 时使用默认 65536。
+	MaxEntries int
 }
 
 // Router 会话粘性路由器。
 type Router struct {
-	mu      sync.RWMutex
-	entries map[string]entry
-	cfg     Config
-	stop    chan struct{}
-	enabled atomic.Bool
+	mu          sync.RWMutex
+	entries     map[string]entry
+	lru         *list.List
+	lruElements map[string]*list.Element
+	maxEntries  int
+	lcp         *MerklePrefixMatcher
+	cfg         Config
+	stop        chan struct{}
+	enabled     atomic.Bool
 }
 
 // New 构建路由器。若 cfg.Store 为 nil 则用 Noop（纯内存）；cfg.Available 为 nil 视为空池。
@@ -62,14 +70,89 @@ func New(cfg Config) *Router {
 		cfg.Store = redisstore.Noop{}
 	}
 	if cfg.TTL <= 0 {
-		cfg.TTL = 30 * time.Minute
+		cfg.TTL = time.Hour
 	}
 	if cfg.GCInterval <= 0 {
 		cfg.GCInterval = 5 * time.Minute
 	}
-	r := &Router{entries: map[string]entry{}, cfg: cfg}
+	if cfg.MaxEntries <= 0 {
+		cfg.MaxEntries = 65536
+	}
+	r := &Router{
+		entries:     map[string]entry{},
+		lru:         list.New(),
+		lruElements: map[string]*list.Element{},
+		maxEntries:  cfg.MaxEntries,
+		lcp:         NewMerklePrefixMatcher(cfg.TTL),
+		cfg:         cfg,
+	}
 	r.enabled.Store(true)
 	return r
+}
+
+// touchLocked 写入/更新绑定并维护 LRU 顺序；调用方需持有写锁。
+func (r *Router) touchLocked(key, uid string, now time.Time) {
+	if r.lru == nil {
+		r.lru = list.New()
+	}
+	if r.lruElements == nil {
+		r.lruElements = map[string]*list.Element{}
+	}
+	if e, ok := r.entries[key]; ok {
+		e.uid = uid
+		e.lastActive = now
+		if e.lru != nil {
+			r.lru.MoveToBack(e.lru)
+		} else {
+			e.lru = r.lru.PushBack(key)
+			r.lruElements[key] = e.lru
+		}
+		r.entries[key] = e
+	} else {
+		el := r.lru.PushBack(key)
+		r.entries[key] = entry{uid: uid, lastActive: now, lru: el}
+		r.lruElements[key] = el
+	}
+	r.evictLocked()
+}
+
+// removeEntryLocked 删除绑定并同步 LRU；调用方需持有写锁。
+func (r *Router) removeEntryLocked(key string) bool {
+	e, ok := r.entries[key]
+	if !ok {
+		return false
+	}
+	delete(r.entries, key)
+	if e.lru != nil && r.lru != nil {
+		r.lru.Remove(e.lru)
+	}
+	delete(r.lruElements, key)
+	return true
+}
+
+// evictLocked 超过容量上限时按 LRU 淘汰最旧条目；调用方需持有写锁。
+func (r *Router) evictLocked() {
+	if r.maxEntries <= 0 || r.lru == nil {
+		return
+	}
+	for len(r.entries) > r.maxEntries {
+		front := r.lru.Front()
+		if front == nil {
+			// 兼容测试直接写 entries 的情况：没有 LRU 元素时删除任意一条。
+			for key := range r.entries {
+				delete(r.entries, key)
+				delete(r.lruElements, key)
+				break
+			}
+			continue
+		}
+		key, _ := front.Value.(string)
+		r.lru.Remove(front)
+		delete(r.lruElements, key)
+		if e, ok := r.entries[key]; ok && e.lru == front {
+			delete(r.entries, key)
+		}
+	}
 }
 
 // Enabled 报告会话粘性是否启用（面板可热改）。
@@ -90,6 +173,9 @@ func (r *Router) Reconfigure(cfg Config) {
 	r.mu.Lock()
 	if cfg.TTL > 0 {
 		r.cfg.TTL = cfg.TTL
+		if r.lcp != nil {
+			r.lcp.SetTTL(cfg.TTL)
+		}
 	}
 	if cfg.GCInterval > 0 {
 		r.cfg.GCInterval = cfg.GCInterval
@@ -102,6 +188,11 @@ func (r *Router) Reconfigure(cfg Config) {
 	}
 	if cfg.AllocForModel != nil {
 		r.cfg.AllocForModel = cfg.AllocForModel
+	}
+	if cfg.MaxEntries > 0 {
+		r.maxEntries = cfg.MaxEntries
+		r.cfg.MaxEntries = cfg.MaxEntries
+		r.evictLocked()
 	}
 	r.mu.Unlock()
 	r.StopGC()
@@ -164,7 +255,7 @@ func (r *Router) LoadFromStore() {
 		if _, exists := r.entries[key]; exists {
 			continue
 		}
-		r.entries[key] = entry{uid: uid, lastActive: now}
+		r.touchLocked(key, uid, now)
 		loaded++
 	}
 	r.mu.Unlock()
@@ -203,7 +294,26 @@ func (r *Router) LookupForModelState(key, model string) (uid string, ok bool, pr
 	if !available[e.uid] {
 		return e.uid, false, true
 	}
-	r.entries[key] = entry{uid: e.uid, lastActive: now}
+	r.touchLocked(key, e.uid, now)
+	r.cfg.Store.SetBind(key, e.uid, r.cfg.TTL)
+	return e.uid, true, false
+}
+
+// LookupForModelsState 与 LookupForModelState 相同，但按同族候选模型集合校验绑定：
+// 只要绑定账号能服务任一候选模型就视为可用。供同系列模型自动回退场景使用。
+func (r *Router) LookupForModelsState(key string, models []string) (uid string, ok bool, preserved bool) {
+	now := time.Now()
+	available := r.availableSetForModels(models)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, found := r.entries[key]
+	if !found || expired(e, now, r.cfg.TTL) {
+		return "", false, false
+	}
+	if !available[e.uid] {
+		return e.uid, false, true
+	}
+	r.touchLocked(key, e.uid, now)
 	r.cfg.Store.SetBind(key, e.uid, r.cfg.TTL)
 	return e.uid, true, false
 }
@@ -251,13 +361,13 @@ func (r *Router) ResolveForModelState(key, model string) (uid string, ok bool, p
 	if e2, found2 := r.entries[key]; found2 {
 		if !expired(e2, now, r.cfg.TTL) {
 			if available[e2.uid] {
-				r.entries[key] = entry{uid: e2.uid, lastActive: now}
+				r.touchLocked(key, e2.uid, now)
 				return e2.uid, true, false
 			}
 			// 暂不可用：保留绑定，不删不换。
 			return e2.uid, false, true
 		}
-		delete(r.entries, key) // 过期：清掉再分配
+		r.removeEntryLocked(key) // 过期：清掉再分配
 	}
 
 	uids := r.allocSlice(model)
@@ -283,7 +393,7 @@ func (r *Router) ResolveForModelState(key, model string) (uid string, ok bool, p
 	uid = pool2[hashIndex(key, len(pool2))]
 
 	prev, existed := r.entries[key]
-	r.entries[key] = entry{uid: uid, lastActive: now}
+	r.touchLocked(key, uid, now)
 	if existed && prev.uid != uid {
 		r.cfg.Store.DelBind(key)
 	}
@@ -294,7 +404,7 @@ func (r *Router) ResolveForModelState(key, model string) (uid string, ok bool, p
 // touch 滚动 lastActive 并异步镜像（只在快路径命中时写最后一次）。
 func (r *Router) touch(key, uid string, now time.Time) {
 	r.mu.Lock()
-	r.entries[key] = entry{uid: uid, lastActive: now}
+	r.touchLocked(key, uid, now)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 }
@@ -309,7 +419,7 @@ func (r *Router) Bind(key, uid string) {
 	}
 	now := time.Now()
 	r.mu.Lock()
-	r.entries[key] = entry{uid: uid, lastActive: now}
+	r.touchLocked(key, uid, now)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 }
@@ -328,7 +438,7 @@ func (r *Router) BindIf(key, expectedUID, uid string) bool {
 		r.mu.Unlock()
 		return false
 	}
-	r.entries[key] = entry{uid: uid, lastActive: now}
+	r.touchLocked(key, uid, now)
 	r.mu.Unlock()
 	r.cfg.Store.SetBind(key, uid, r.cfg.TTL)
 	return true
@@ -337,15 +447,30 @@ func (r *Router) BindIf(key, expectedUID, uid string) bool {
 // Unbind 解除会话绑定（请求失败时调用，让该会话下次重新分配）。返回是否存在。
 func (r *Router) Unbind(key string) bool {
 	r.mu.Lock()
-	_, found := r.entries[key]
-	if found {
-		delete(r.entries, key)
-	}
+	found := r.removeEntryLocked(key)
 	r.mu.Unlock()
 	if found {
 		r.cfg.Store.DelBind(key)
 	}
 	return found
+}
+
+// UnbindIf 仅当当前绑定仍等于 expectedUID 时才删除，避免并发请求误删新绑定。
+func (r *Router) UnbindIf(key, expectedUID string) bool {
+	if key == "" || expectedUID == "" {
+		return false
+	}
+	now := time.Now()
+	r.mu.Lock()
+	e, found := r.entries[key]
+	if !found || expired(e, now, r.cfg.TTL) || e.uid != expectedUID {
+		r.mu.Unlock()
+		return false
+	}
+	r.removeEntryLocked(key)
+	r.mu.Unlock()
+	r.cfg.Store.DelBind(key)
+	return true
 }
 
 // Count 返回当前绑定数（供 /status 观测）。
@@ -365,7 +490,7 @@ func (r *Router) gcOnce(now time.Time) int {
 		}
 	}
 	for _, key := range expiredKeys {
-		delete(r.entries, key)
+		r.removeEntryLocked(key)
 	}
 	r.mu.Unlock()
 	for _, key := range expiredKeys {
@@ -380,6 +505,23 @@ func (r *Router) availableSet(model string) map[string]bool {
 	set := make(map[string]bool, len(uids))
 	for _, u := range uids {
 		set[u] = true
+	}
+	return set
+}
+
+// availableSetForModels 返回同族候选模型可用账号的并集。
+func (r *Router) availableSetForModels(models []string) map[string]bool {
+	set := map[string]bool{}
+	if len(models) == 0 {
+		for _, uid := range r.availableSlice("") {
+			set[uid] = true
+		}
+		return set
+	}
+	for _, model := range models {
+		for _, uid := range r.availableSlice(model) {
+			set[uid] = true
+		}
 	}
 	return set
 }

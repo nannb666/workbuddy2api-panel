@@ -42,6 +42,11 @@ type Config struct {
 	ConcurrencyWaitTimeout time.Duration
 	// ConcurrencyWaitQueue 全部账号并发满时允许排队的请求上限（默认 100）。
 	ConcurrencyWaitQueue int
+	// StickyWaitTimeout/StickyMaxWaiting 粘性账号并发满时的等待参数（Live 为 nil 时使用）。
+	StickyWaitTimeout time.Duration
+	StickyMaxWaiting  int
+	// StickyRebindOn 粘性号不可用时的重绑策略：any/quota/never（Live 为 nil 时使用）。
+	StickyRebindOn string
 	// Session 会话粘性路由器（可选；nil = 关闭粘性，纯 Pick 轮换）。
 	Session *session.Router
 	// StickyCount 返回当前粘性会话绑定数（供 /status）；nil 时报告 0。
@@ -124,6 +129,9 @@ func (h *Handler) loadLive() livecfg.Snapshot {
 		RecordContext:          h.cfg.RecordContext,
 		ConcurrencyWaitTimeout: h.cfg.ConcurrencyWaitTimeout,
 		ConcurrencyWaitQueue:   h.cfg.ConcurrencyWaitQueue,
+		StickyWaitTimeout:      h.cfg.StickyWaitTimeout,
+		StickyMaxWaiting:       h.cfg.StickyMaxWaiting,
+		StickyRebindOn:         h.cfg.StickyRebindOn,
 	}
 }
 
@@ -261,6 +269,9 @@ type Handler struct {
 	restrict restrictionGate
 	// concurrencyWaiters 当前处于并发等待队列的请求数。
 	concurrencyWaiters atomic.Int64
+	// stickyWaitMu/stickyWaiters 粘性账号并发满时的按账号等待计数。
+	stickyWaitMu  sync.Mutex
+	stickyWaiters map[string]int
 }
 
 // NewHandler 构建 handler。
@@ -281,8 +292,9 @@ func NewHandler(cfg Config) *Handler {
 		cfg.PromptMode = "passthrough" // 缺省 passthrough：保留客户端 system
 	}
 	h := &Handler{
-		cfg: cfg,
-		mux: http.NewServeMux(),
+		cfg:           cfg,
+		mux:           http.NewServeMux(),
+		stickyWaiters: map[string]int{},
 	}
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	// 联网搜索（Anthropic Messages 兼容形态，见 messages.go）。路径刻意不占用
@@ -974,40 +986,72 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 默认零值 Blocked=false = 按既有的"没有可用账号"口径报错。
 	var modelBlock pool.ModelBlockStatus
 
-	// 会话粘性：从请求体提取会话键并解析绑定号（找不到/无效则 stickyUID 为空，走普通轮换）。
-	// ExtractKey 与粘性开关解耦（issue #35 侧）：关闭粘性时会话头族的聚合主键仍按
-	// 会话级（RequestIDForKey(sessKey)），不悄悄退化成轮级——提取本身与粘性无关。
-	sessKey := session.ExtractKey(body)
+	// 会话身份：显式 Header/body、Claude metadata、现有派生键与 LCP 输入。
+	reqInfo := session.ExtractRequest(r.Header, body)
+	sessKey := reqInfo.SessionID
+	if sessKey == "" {
+		sessKey = reqInfo.DerivedID
+	}
 	st.convKey = sessKey
 	st.convSource = "session_key"
-	if strings.HasPrefix(sessKey, "d-") {
+	if !reqInfo.Explicit && strings.HasPrefix(sessKey, "d-") {
 		st.convSource = "derived"
 	}
+
+	// 同系列候选链必须先于粘性校验计算：粘性校验要按整个候选族判断绑定账号是否
+	// 仍可服务，而不是只按原始主模型判断（否则主模型被锁会把能服务 -sg 的绑定误删）。
+	familyRequested := bareModel
+	modelFallbackChain := h.modelFamilyFallbackChain(realm, bareModel, crossRealm)
+	candidateModels := make([]string, 0, len(modelFallbackChain)+1)
+	{
+		seen := map[string]bool{}
+		addModel := func(m string) {
+			if m != "" && !seen[m] {
+				seen[m] = true
+				candidateModels = append(candidateModels, m)
+			}
+		}
+		addModel(bareModel)
+		for _, step := range modelFallbackChain {
+			addModel(step.model)
+		}
+	}
+	lcpNamespace := session.LCPNamespace("workbuddy", modelFamilyKey(familyRequested), session.CallerScope(live.APIKey))
+	lookup := session.LookupResult{}
 	stickyUID := ""
 	preserveSticky := false
-	stickyExpected := "" // 请求开始时观察到的绑定号，供 CAS 防并发后写覆盖
-	if h.sessionRouter() != nil && sessKey != "" {
-		// 按模型解析：临时并发满保留绑定故障顶替；冷却/模型限流/禁用/积分保底
-		// 等直接解绑重分配（对齐 sub2api，跳过当前不可服务号节省时间）。
-		var uid string
-		var ok, preserved bool
-		// 同系列回退开启时不能按「原模型」的可用性给新会话预分配粘性号：
-		// 那会在主模型被限流时把新会话粘到低优先级 CN 号，之后粘性永远压过
-		// 账号优先级。此时只 Lookup 已有绑定，无绑定由同系列选号成功后再 BindIf。
-		if h.cfg.Pool.StrategyForRealm(realm) != pool.WeightedRandom || live.ModelFamilyFallback {
-			uid, ok, preserved = h.sessionRouter().LookupForModelState(sessKey, peek.Model)
-		} else {
-			uid, ok, preserved = h.sessionRouter().ResolveForModelState(sessKey, peek.Model)
-		}
-		if ok {
-			stickyUID = uid
-			stickyExpected = uid
-		} else if preserved {
-			if h.stickyBindingPreservable(uid, realm, crossRealm) {
+	stickyExpected := ""
+	stickyWaitUID := ""
+	stickyStrict := false
+	stickyRebind := false
+	if h.sessionRouter() != nil && (reqInfo.SessionID != "" || reqInfo.DerivedID != "" || (lcpNamespace != "" && len(reqInfo.Turns) > 0)) {
+		lookup = h.sessionRouter().LookupRequest(reqInfo, lcpNamespace, candidateModels)
+		if lookup.OK {
+			stickyUID = lookup.UID
+			stickyExpected = lookup.UID
+			if lookup.SessionKey != "" {
+				sessKey = lookup.SessionKey
+				st.convKey = sessKey
+			}
+			if lookup.LCP {
+				st.convSource = "lcp"
+			}
+		} else if lookup.Preserved {
+			stickyExpected = lookup.UID
+			switch h.stickyUnavailableAction(lookup.UID, candidateModels, realm, crossRealm, live) {
+			case stickyActionWait:
+				stickyWaitUID = lookup.UID
 				preserveSticky = true
-				stickyExpected = uid
-			} else {
-				h.sessionRouter().Unbind(sessKey)
+			case stickyActionRebind:
+				h.sessionRouter().RemoveRequest(reqInfo, lcpNamespace, lookup.UID, lookup)
+				stickyExpected = ""
+				stickyRebind = true
+				log.Printf("INFO: [server] sticky rebind: acct=%s reason=unavailable", lookup.UID)
+			case stickyActionNever:
+				preserveSticky = true
+				stickyStrict = true
+			default:
+				preserveSticky = true
 			}
 		}
 	}
@@ -1037,26 +1081,43 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			heldUID = ""
 		}
 	}
-	// unbindSticky 永久解绑当前会话粘性号（账号删除/禁用/显式域不符）。
+	// unbindSticky 条件解绑当前会话粘性号（仅当仍绑定在该账号上）。
 	// 临时故障走 preserveSticky：绑定保留、本次请求临时换号，成功也不改绑。
-	// 幂等：stickyUID 已空则空操作；不会误解绑其他轮的绑定。仅当 Session != nil 时 stickyUID 才会非空。
 	unbindSticky := func() {
-		if stickyUID != "" {
-			h.sessionRouter().Unbind(sessKey)
-			stickyUID = ""
+		if h.sessionRouter() != nil && stickyExpected != "" {
+			h.sessionRouter().RemoveRequest(reqInfo, lcpNamespace, stickyExpected, lookup)
 		}
+		stickyUID = ""
+		stickyExpected = ""
 	}
-	// fail 在轮转失败分支统一：释放租约 + 粘性号失败时按「临时保留 / 永久解绑」处理。
-	// 临时故障（冷却/并发满/模型限流等）保留原绑定，本请求换号成功后也不改绑；
-	// 账号已禁用/删除则永久解绑，下次请求重新分配。
-	fail := func(uid string) {
+	// fail 在轮转失败分支统一：释放租约 + 按 rebind_on 与 WorkBuddy 失败分类决定
+	// 保留绑定还是条件解绑重绑。
+	fail := func(uid string, err error) {
 		releaseHeld()
 		if stickyUID != "" && uid == stickyUID {
-			if h.stickyBindingPreservable(stickyUID, realm, crossRealm) {
+			if stickyFailurePreserve(err, live) {
 				preserveSticky = true
 				stickyUID = ""
+				if stickyRebindOn(live) == "never" {
+					stickyStrict = true
+				}
 			} else {
 				unbindSticky()
+				stickyRebind = true
+			}
+		}
+	}
+	// bindSession 成功后落绑：显式会话/父子 alias 或 LCP 指纹；preserveSticky 时不改绑。
+	bindSession := func(uid string) {
+		if h.sessionRouter() == nil || preserveSticky || uid == "" {
+			return
+		}
+		key := h.sessionRouter().BindRequest(reqInfo, lcpNamespace, stickyExpected, uid, lookup, stickyRebind)
+		if key != "" {
+			sessKey = key
+			st.convKey = key
+			if lookup.LCP {
+				st.convSource = "lcp"
 			}
 		}
 	}
@@ -1270,22 +1331,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	chatMeta.TraceID = r.Header.Get("X-Trace-ID")
 
-	// 同系列模型自动回退：同系列候选按账号优先级排序（能服务该候选的最高账号
-	// 优先级先看，同优先级再原模型优先、生效倍率从低到高）。排序后第一个候选
-	// 直接作为本次请求的起选模型——例如高优先级国际版号的 -flash 限额、-sg
-	// 没限额时，会直接用 -sg，而不是退到低优先级国内号。账号内部与账号之间的
-	// 优先级/粘性/成本分层仍沿用原有选号路径。
-	familyRequested := bareModel
-	modelFallbackChain := h.modelFamilyFallbackChain(realm, bareModel, crossRealm)
-	// 粘性优先于账号优先级：粘性号主模型被限流但同族其他模型可用时，把该号可用
-	// 的第一步提到链首，不能让全局账号优先级把粘性会话抢走。原粘性校验因主模型
-	// 不可用而进入 preserved 的，也在这里按同族可用性恢复粘性。
-	if stickyUID == "" && preserveSticky && stickyExpected != "" {
-		if idx := h.familyStepIndexForUID(modelFallbackChain, stickyExpected); idx >= 0 {
-			stickyUID = stickyExpected
+	// 粘性号并发满时先按账号有界等待（默认 30s / 3 个排队）；等不到再借用其他号且不改绑。
+	if stickyWaitUID != "" && stickyUID == "" && h.sessionRouter() != nil {
+		if idx, ok := h.waitForStickyAccount(r.Context(), stickyWaitUID, modelFallbackChain, bareModel, realm, crossRealm, live); ok {
+			stickyUID = stickyWaitUID
+			stickyExpected = stickyWaitUID
 			preserveSticky = false
+			if idx > 0 && idx < len(modelFallbackChain) {
+				step := modelFallbackChain[idx]
+				copy(modelFallbackChain[1:idx+1], modelFallbackChain[:idx])
+				modelFallbackChain[0] = step
+			}
+		} else {
+			action := h.stickyUnavailableAction(stickyWaitUID, candidateModels, realm, crossRealm, live)
+			switch action {
+			case stickyActionRebind:
+				h.sessionRouter().RemoveRequest(reqInfo, lcpNamespace, stickyWaitUID, lookup)
+				stickyExpected = ""
+				stickyRebind = true
+				preserveSticky = false
+			case stickyActionNever:
+				stickyStrict = true
+				preserveSticky = true
+			default:
+				preserveSticky = true
+			}
 		}
 	}
+	// 粘性优先于账号优先级：粘性号可服务某个同族候选时，把该候选提到链首。
 	if stickyUID != "" {
 		if idx := h.familyStepIndexForUID(modelFallbackChain, stickyUID); idx > 0 {
 			step := modelFallbackChain[idx]
@@ -1349,16 +1422,39 @@ modelAttemptLoop:
 			// 跨域回退开启且请求为裸名时，粘性号可以落在任一域（回退成功后绑定的是另一域
 			// 的账号，下一轮不该被 realm 校验立刻解绑）。
 			if acct == nil || (realm != "" && acct.Realm() != realm && !crossRealm) {
-				// 粘性号暂不可用（冷却/占满/该模型被 6004 限额/保底）：
-				// 保留绑定、本次普通轮换，原号恢复后自动切回；永久失效才解绑。
-				if h.stickyBindingPreservable(stickyUID, realm, crossRealm) {
+				action := h.stickyUnavailableAction(stickyUID, candidateModels, realm, crossRealm, live)
+				if action == stickyActionWait {
+					if idx, ok := h.waitForStickyAccount(r.Context(), stickyUID, modelFallbackChain, bareModel, realm, crossRealm, live); ok {
+						if idx > 0 && idx < len(modelFallbackChain) {
+							step := modelFallbackChain[idx]
+							copy(modelFallbackChain[1:idx+1], modelFallbackChain[:idx])
+							modelFallbackChain[0] = step
+						}
+						acct = nil
+						continue
+					}
+					action = h.stickyUnavailableAction(stickyUID, candidateModels, realm, crossRealm, live)
+				}
+				switch action {
+				case stickyActionRebind:
+					unbindSticky()
+					stickyRebind = true
+				case stickyActionNever:
+					preserveSticky = true
+					stickyStrict = true
+					stickyUID = ""
+				default:
 					preserveSticky = true
 					stickyUID = ""
-				} else {
-					unbindSticky()
 				}
 				acct = nil
 			}
+		}
+		if acct == nil && stickyStrict {
+			st.status = http.StatusServiceUnavailable
+			writeOpenAIError(w, http.StatusServiceUnavailable, "sticky_session_unavailable",
+				"sticky session binding is unavailable and rebind_on=never refuses to switch accounts")
+			return
 		}
 		if acct == nil {
 			// 模型感知 + realm 感知选号：模型非空时启用 6004 模型级冷却豁免
@@ -1425,13 +1521,20 @@ modelAttemptLoop:
 		// 占用并发名额：Pick 已跳过满额账号，此处 CAS 兜底并发抢名额的竞态。
 		// 等待队列返回的 acct 已经占好名额，不再二次 Acquire。
 		if !waitedAcquired && !h.cfg.Pool.Acquire(acct.UID) {
-			// 若被抢的正是粘性号：临时满载 → 保留绑定、本轮换号；永久失效才解绑。
+			// 若被抢的正是粘性号：按失败/不可用分类决定保留还是条件解绑。
 			if stickyUID != "" && acct.UID == stickyUID {
-				if h.stickyBindingPreservable(stickyUID, realm, crossRealm) {
+				action := h.stickyUnavailableAction(stickyUID, candidateModels, realm, crossRealm, live)
+				switch action {
+				case stickyActionRebind:
+					unbindSticky()
+					stickyRebind = true
+				case stickyActionNever:
+					preserveSticky = true
+					stickyStrict = true
+					stickyUID = ""
+				default:
 					preserveSticky = true
 					stickyUID = ""
-				} else {
-					unbindSticky()
 				}
 			}
 			if !rotateBackoff(i, r.Context()) {
@@ -1452,7 +1555,7 @@ modelAttemptLoop:
 				} else {
 					h.cfg.Pool.NoteError(acct.UID)
 				}
-				fail(acct.UID)
+				fail(acct.UID, err)
 				if !rotateBackoff(i, r.Context()) {
 					break // ctx 取消：终止轮转（refresh 失败换号退避）
 				}
@@ -1482,7 +1585,7 @@ modelAttemptLoop:
 				recordAttempt(acct.UID, pool.TokenUsageDelta{}, 0, false, attemptStarted)
 				st.status = http.StatusServiceUnavailable
 				lastErr = terr
-				fail(acct.UID)
+				fail(acct.UID, terr)
 				if proxypool.IsBlockedError(terr) {
 					break
 				}
@@ -1520,7 +1623,7 @@ modelAttemptLoop:
 			st.status = http.StatusServiceUnavailable
 			lastErr = terr
 			h.cfg.Pool.NoteFailures(acct.UID)
-			fail(acct.UID)
+			fail(acct.UID, terr)
 			if !rotateBackoff(i, r.Context()) {
 				break // ctx 取消：终止轮转（传输层错误换号退避）
 			}
@@ -1583,7 +1686,7 @@ modelAttemptLoop:
 				// error-passthrough：message 装上游 body 原文（code/msg/requestId 原样），
 				// 不再改写成网关固定文案——客户端必须看到真实错误才能排查。
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-				fail(acct.UID)
+				fail(acct.UID, uerr)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
 					// 空 body 兜底：无上游原文可透传，保留可读分类文案（不编造原文）。
@@ -1607,7 +1710,7 @@ modelAttemptLoop:
 			// 的错误信息，客户端必须看到，禁止固定词覆盖）。
 			if kind == upstream.ErrPromptTooLong {
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-				fail(acct.UID)
+				fail(acct.UID, uerr)
 				writeOpenAIErrorHint(w, http.StatusBadRequest, "prompt_too_long", promptTooLongMessage(string(respBody)),
 					h.hintOf(upstream.ErrPromptTooLong, string(respBody), bareModel, reqHasImage, uerr))
 				st.status = http.StatusBadRequest
@@ -1618,7 +1721,7 @@ modelAttemptLoop:
 			// 同一 body 换账号仍是同样的解析结果，轮转只会放大无效请求。
 			if kind == upstream.ErrImageInvalid {
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-				fail(acct.UID)
+				fail(acct.UID, uerr)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
 					msg = "image request was rejected by upstream"
@@ -1636,7 +1739,7 @@ modelAttemptLoop:
 			// 客户端于是对必然失败的请求无限重试。立即透传上游原文回 400。
 			if kind == upstream.ErrBadParams {
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-				fail(acct.UID)
+				fail(acct.UID, uerr)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
 					msg = "chat request body was rejected by upstream"
@@ -1654,7 +1757,7 @@ modelAttemptLoop:
 			// 按 SDK 退避重试即可；等待窗口过去渠道恢复即成功。
 			if kind == upstream.ErrUpstreamBusy {
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-				fail(acct.UID)
+				fail(acct.UID, uerr)
 				msg := string(respBody)
 				if strings.TrimSpace(msg) == "" {
 					msg = "upstream capacity is full (queue.full); retry after a short wait"
@@ -1672,7 +1775,7 @@ modelAttemptLoop:
 				Route: uerr.Route, HasRoute: uerr.HasRoute,
 			}
 			restricted := h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
-			fail(acct.UID)
+			fail(acct.UID, uerr)
 			// 11140 风控连坐（restrict.go）：默认保护开启时，上游判的是设备/出口而不是
 			// 单个账号，换号等于把下一个号也送进去 → 就地停手，并把这次限制喂给全池
 			// 暂停判定。upstream.restriction_continue=true 时「11140 继续」：命中号仍
@@ -1752,9 +1855,7 @@ modelAttemptLoop:
 				st.outcome = reqlog.OutcomeInterrupted
 				h.cfg.Pool.NoteSuccess(acct.UID)
 				h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
-				if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-					h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
-				}
+				bindSession(acct.UID)
 			default:
 				// 真成功：这一跳读完且上游没有报错，才记成功并让粘性跟上。
 				st.outcome = reqlog.OutcomeSuccess
@@ -1765,9 +1866,7 @@ modelAttemptLoop:
 				// 粘性跟随最终成功号：本轮成功的账号成为该会话的粘性绑定（覆盖旧绑定）。
 				// preserveSticky=true 表示原绑定只是临时故障、本请求借号：保留原绑定，
 				// 成功也不改绑，原号在 TTL 内恢复后自动切回。
-				if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-					h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
-				}
+				bindSession(acct.UID)
 			}
 			credit, hasCredit := stats.Credit()
 			if hit, miss, ok := stats.CacheTokens(); ok {
@@ -1862,9 +1961,7 @@ modelAttemptLoop:
 		h.cfg.Pool.NoteSuccess(acct.UID)
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		// preserveSticky=true：原绑定临时故障、本请求借号，保留原绑定不改绑。
-		if sessKey != "" && h.sessionRouter() != nil && !preserveSticky {
-			h.sessionRouter().BindIf(sessKey, stickyExpected, acct.UID)
-		}
+		bindSession(acct.UID)
 		return
 	}
 	// 轮转预算耗尽时，若当前模型已无任何可服务容量，再尝试同系列下一个候选。

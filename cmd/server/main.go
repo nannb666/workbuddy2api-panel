@@ -144,7 +144,9 @@ func main() {
 	sessRouter = session.New(session.Config{
 		TTL:        cfg.SessionTTL,
 		GCInterval: cfg.SessionGCInterval,
-		Store:      store,
+		// 粘性会话按方案全部仅进程内存，不再镜像 Redis/state。
+		Store:      redisstore.Noop{},
+		MaxEntries: cfg.SessionMaxEntries,
 		Available:  p.AvailableUIDs,
 		// 校验已有绑定：不按优先级过滤（粘性优先）；裸名跨域时合并两域。
 		AvailableForModel: availableForModel,
@@ -152,9 +154,6 @@ func main() {
 		AllocForModel: allocForModel,
 	})
 	sessRouter.SetEnabled(cfg.SessionSticky.Enabled)
-	if cfg.SessionSticky.Enabled {
-		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
-	}
 	sessRouter.StartGC()
 	defer sessRouter.StopGC()
 
@@ -169,8 +168,6 @@ func main() {
 		}
 		newStore := redisstore.New(url, token)
 		p.SetStore(newStore)
-		sessRouter.Reconfigure(session.Config{Store: newStore})
-		sessRouter.LoadFromStore()
 		upstashURL, upstashToken = url, token
 	}
 	sessCount := func() int {
@@ -296,6 +293,9 @@ func main() {
 		RecordContext:          cfg.Logging.RequestArchiveContext,
 		ConcurrencyWaitTimeout: cfg.ConcurrencyWaitTimeoutDur,
 		ConcurrencyWaitQueue:   cfg.Pool.ConcurrencyWaitQueue,
+		StickyWaitTimeout:      cfg.SessionWaitTimeout,
+		StickyMaxWaiting:       cfg.SessionMaxWaiting,
+		StickyRebindOn:         cfg.SessionRebindOn,
 		GrowthEnabled:          cfg.Schedule.GrowthEnabled,
 	})
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
@@ -529,7 +529,7 @@ func panelListenPath(listen string) string {
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
 //
 // 需重启（涉及监听地址、HTTP client 超时、auth_dir 等装配期依赖）：
-//   - listen / auth_dir / state_file / upstream.* / upstash.* / session_sticky.*（TTL 类）
+//   - listen / auth_dir / state_file / upstream.* / upstash.* / session_sticky.*（TTL/等待/容量/重绑）
 //
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
@@ -623,6 +623,9 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		RecordContext:          newCfg.Logging.RequestArchiveContext,
 		ConcurrencyWaitTimeout: newCfg.ConcurrencyWaitTimeoutDur,
 		ConcurrencyWaitQueue:   newCfg.Pool.ConcurrencyWaitQueue,
+		StickyWaitTimeout:      newCfg.SessionWaitTimeout,
+		StickyMaxWaiting:       newCfg.SessionMaxWaiting,
+		StickyRebindOn:         newCfg.SessionRebindOn,
 		GrowthEnabled:          newCfg.Schedule.GrowthEnabled,
 	})
 	up.SanitizeFingerprints.Store(newCfg.Features.SanitizeBlacklistFingerprints)
@@ -648,7 +651,11 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 
 	// 会话粘性/请求归档热配置。
 	if sess != nil {
-		sess.Reconfigure(session.Config{TTL: newCfg.SessionTTL, GCInterval: newCfg.SessionGCInterval})
+		sess.Reconfigure(session.Config{
+			TTL:        newCfg.SessionTTL,
+			GCInterval: newCfg.SessionGCInterval,
+			MaxEntries: newCfg.SessionMaxEntries,
+		})
 		sess.SetEnabled(newCfg.SessionSticky.Enabled)
 	}
 	if reqLog != nil {

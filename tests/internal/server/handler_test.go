@@ -473,14 +473,14 @@ func TestChatStickySuccessKeepsBinding(t *testing.T) {
 		return 200, sseOK, true
 	})
 	h := NewHandler(Config{Pool: p, Upstream: up, Session: sess, SoftCooldown: time.Minute})
-	sess.Bind("conv-1", "good")
+	sess.Bind("conv:conv-1", "good")
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[],"metadata":{"conversation_id":"conv-1"}}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
-	if uid, ok := st.lastUID("conv-1"); !ok || uid != "good" {
+	if uid, ok := st.lastUID("conv:conv-1"); !ok || uid != "good" {
 		t.Fatalf("binding should stay good after success, got %s ok=%v", uid, ok)
 	}
 }
@@ -508,12 +508,14 @@ func TestChatStickyFullFallsBackToRotation(t *testing.T) {
 		return 200, sseOK, true
 	})
 	h := NewHandler(Config{
-		Pool:         p,
-		Upstream:     up,
-		Session:      sess,
-		SoftCooldown: time.Minute,
+		Pool:              p,
+		Upstream:          up,
+		Session:           sess,
+		SoftCooldown:      time.Minute,
+		StickyWaitTimeout: time.Millisecond,
+		StickyMaxWaiting:  1,
 	})
-	sess.Bind("conv-1", "bad")
+	sess.Bind("conv:conv-1", "bad")
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"glm-5.2","messages":[],"metadata":{"conversation_id":"conv-1"}}`))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -521,7 +523,7 @@ func TestChatStickyFullFallsBackToRotation(t *testing.T) {
 		t.Fatalf("full sticky should fall back to good: code=%d selected=%s body=%s", rec.Code, selected, rec.Body)
 	}
 	// 满载只是临时故障：保留原绑定，不收敛到 good。
-	if uid, ok := st.lastUID("conv-1"); !ok || uid != "bad" {
+	if uid, ok := st.lastUID("conv:conv-1"); !ok || uid != "bad" {
 		t.Fatalf("sticky binding should stay on bad, got %s ok=%v (binds=%v)", uid, ok, st.binds)
 	}
 

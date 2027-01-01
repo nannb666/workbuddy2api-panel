@@ -331,9 +331,13 @@ type Config struct {
 	} `json:"pool"`
 
 	SessionSticky struct {
-		Enabled    bool   `json:"enabled"`     // 默认 true
-		TTL        string `json:"ttl"`         // 会话绑定 TTL，默认 "30m"
-		GCInterval string `json:"gc_interval"` // 会话 GC 周期，默认 "5m"
+		Enabled     bool   `json:"enabled"`      // 默认 true
+		TTL         string `json:"ttl"`          // 会话绑定 TTL，默认 "1h"
+		GCInterval  string `json:"gc_interval"`  // 会话 GC 周期，默认 "5m"
+		WaitTimeout string `json:"wait_timeout"` // 粘性号并发满等待超时，默认 "30s"
+		MaxWaiting  int    `json:"max_waiting"`  // 粘性号最大等待队列，默认 3
+		RebindOn    string `json:"rebind_on"`    // any / quota / never，默认 any
+		MaxEntries  int    `json:"max_entries"`  // 粘性缓存容量上限，默认 65536
 	} `json:"session_sticky"`
 
 	// 解析后
@@ -343,6 +347,10 @@ type Config struct {
 	DegradeCooldownMaxD    time.Duration `json:"-"`
 	SessionTTL             time.Duration `json:"-"`
 	SessionGCInterval      time.Duration `json:"-"`
+	SessionWaitTimeout     time.Duration `json:"-"`
+	SessionMaxWaiting      int           `json:"-"`
+	SessionRebindOn        string        `json:"-"`
+	SessionMaxEntries      int           `json:"-"`
 	BalanceRefreshInterval time.Duration `json:"-"` // 0 = 不启动（enabled=false）
 	TaskSweepInterval      time.Duration `json:"-"` // 0 = 不启动（task_sweep_enabled=false）
 	ExpiringSoonDur        time.Duration `json:"-"`
@@ -426,8 +434,12 @@ func Default() *Config {
 	// costTier 探索默认 30m（issue #136：垄断破除 + 搭车改道零新增请求）；"0" 关停。
 	c.Pool.CostExploreInterval = "30m"
 	c.SessionSticky.Enabled = true
-	c.SessionSticky.TTL = "30m"
+	c.SessionSticky.TTL = "1h"
 	c.SessionSticky.GCInterval = "5m"
+	c.SessionSticky.WaitTimeout = "30s"
+	c.SessionSticky.MaxWaiting = 3
+	c.SessionSticky.RebindOn = "any"
+	c.SessionSticky.MaxEntries = 65536
 	return c
 }
 
@@ -695,11 +707,42 @@ func (c *Config) normalize() error {
 	if c.Pool.ConcurrencyWaitQueue <= 0 {
 		c.Pool.ConcurrencyWaitQueue = 100
 	}
+	if strings.TrimSpace(c.SessionSticky.TTL) == "" {
+		c.SessionSticky.TTL = "1h"
+	}
+	if strings.TrimSpace(c.SessionSticky.GCInterval) == "" {
+		c.SessionSticky.GCInterval = "5m"
+	}
+	if strings.TrimSpace(c.SessionSticky.WaitTimeout) == "" {
+		c.SessionSticky.WaitTimeout = "30s"
+	}
+	if c.SessionSticky.MaxWaiting <= 0 {
+		c.SessionSticky.MaxWaiting = 3
+	}
+	if c.SessionSticky.MaxEntries <= 0 {
+		c.SessionSticky.MaxEntries = 65536
+	}
+	rebindOn := strings.ToLower(strings.TrimSpace(c.SessionSticky.RebindOn))
+	if rebindOn == "" {
+		rebindOn = "any"
+	}
+	switch rebindOn {
+	case "any", "quota", "never":
+		c.SessionRebindOn = rebindOn
+	default:
+		return fmt.Errorf("session_sticky.rebind_on: 仅支持 any/quota/never，得到 %q", c.SessionSticky.RebindOn)
+	}
+	c.SessionSticky.RebindOn = rebindOn
+	c.SessionMaxWaiting = c.SessionSticky.MaxWaiting
+	c.SessionMaxEntries = c.SessionSticky.MaxEntries
 	if c.SessionTTL, err = time.ParseDuration(c.SessionSticky.TTL); err != nil {
 		return fmt.Errorf("session_sticky.ttl: %w", err)
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	if c.SessionWaitTimeout, err = time.ParseDuration(c.SessionSticky.WaitTimeout); err != nil {
+		return fmt.Errorf("session_sticky.wait_timeout: %w", err)
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {

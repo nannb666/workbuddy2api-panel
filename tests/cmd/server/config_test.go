@@ -137,8 +137,12 @@ func TestNewPoolConfigDefaults(t *testing.T) {
 	if !c.SessionSticky.Enabled {
 		t.Error("session_sticky.enabled want true")
 	}
-	if c.SessionTTL.Minutes() != 30 || c.SessionGCInterval.Minutes() != 5 {
+	if c.SessionTTL != time.Hour || c.SessionGCInterval.Minutes() != 5 {
 		t.Errorf("session durations=%v/%v", c.SessionTTL, c.SessionGCInterval)
+	}
+	if c.SessionWaitTimeout != 30*time.Second || c.SessionMaxWaiting != 3 || c.SessionRebindOn != "any" || c.SessionMaxEntries != 65536 {
+		t.Errorf("session sticky new defaults: wait=%v maxWaiting=%d rebind=%s maxEntries=%d",
+			c.SessionWaitTimeout, c.SessionMaxWaiting, c.SessionRebindOn, c.SessionMaxEntries)
 	}
 	if c.Upstash.URL != "" || c.Upstash.Token != "" {
 		t.Errorf("upstash default should be empty: %+v", c.Upstash)

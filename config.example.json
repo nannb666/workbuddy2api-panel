@@ -101,7 +101,11 @@
   },
   "session_sticky": {
     "enabled": true,
-    "ttl": "30m",
-    "gc_interval": "5m"
+    "ttl": "1h",
+    "gc_interval": "5m",
+    "wait_timeout": "30s",
+    "max_waiting": 3,
+    "rebind_on": "any",
+    "max_entries": 65536
   }
 }

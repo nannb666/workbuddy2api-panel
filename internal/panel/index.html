@@ -1374,8 +1374,26 @@ socks5://user:pass@host:port"></textarea></label>
                 <input name="credit_floor" type="number" min="0" placeholder="100">
                 <span class="hint">余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭</span></label>
               <label class="fld"><span class="lb">会话粘性 TTL</span>
-                <input name="ttl" placeholder="30m">
-                <span class="hint">立即生效（GC 周期随之重启）</span></label>
+                <input name="ttl" placeholder="1h">
+                <span class="hint">默认 1h；立即生效（GC 周期随之重启）</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">粘性等待超时</span>
+                <input name="session_sticky_wait_timeout" placeholder="30s">
+                <span class="hint">粘性号并发满时最多等待这么久；等不到再借用其他号且不改绑</span></label>
+              <label class="fld"><span class="lb">粘性等待队列</span>
+                <input name="session_sticky_max_waiting" type="number" min="1" placeholder="3">
+                <span class="hint">同一粘性号最多允许排队数</span></label>
+              <label class="fld"><span class="lb">粘性失败重绑</span>
+                <select name="session_sticky_rebind_on">
+                  <option value="any">any — 账号/模型/额度类失败重绑（默认）</option>
+                  <option value="quota">quota — 仅额度/认证类失败重绑，模型级限流保留</option>
+                  <option value="never">never — 从不重绑，粘性号不可用时报错</option>
+                </select>
+                <span class="hint">5xx/空流/WAF/11140/内容拦截在 any 和 quota 下都保留绑定</span></label>
+              <label class="fld"><span class="lb">粘性缓存上限</span>
+                <input name="session_sticky_max_entries" type="number" min="1" placeholder="65536">
+                <span class="hint">仅进程内存；超过上限按 LRU 淘汰</span></label>
             </div>
             <div class="fld">
               <span class="lb">选号优先</span>

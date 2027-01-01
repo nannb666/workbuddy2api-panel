@@ -48,6 +48,11 @@ type Snapshot struct {
 	// ConcurrencyWaitTimeout/Queue 全池并发满时的等待参数（pool.concurrency_wait_*）。
 	ConcurrencyWaitTimeout time.Duration
 	ConcurrencyWaitQueue   int
+	// StickyWaitTimeout/StickyMaxWaiting 粘性账号并发满时的等待参数。
+	StickyWaitTimeout time.Duration
+	StickyMaxWaiting  int
+	// StickyRebindOn 粘性号不可用时的重绑策略：any/quota/never。
+	StickyRebindOn string
 	// GrowthEnabled 自动成长任务开关（schedule.growth_enabled），面板 AutoTasksEnabled 用。
 	GrowthEnabled bool
 }
