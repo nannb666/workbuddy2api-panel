@@ -12,9 +12,72 @@
 <p align="center">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.22.5-00ADD8?logo=go&logoColor=white&style=flat-square">
   <img alt="API" src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square">
-  <img alt="Deploy" src="https://img.shields.io/badge/Deploy-Single_Binary%20%7C%20Docker-2496ED?style=flat-square">
+  <img alt="Deploy" src="https://img.shields.io/badge/Deploy-Docker-2496ED?style=flat-square&logo=docker&logoColor=white">
   <img alt="Transport" src="https://img.shields.io/badge/Transport-SSE%20%2F%20Streaming-0DBD8B?style=flat-square">
 </p>
+
+---
+
+## 部署（仅支持 Docker）
+
+> **本仓库仅支持 Docker 部署**，不提供单文件二进制或 GitHub Release 下载。
+>
+> 镜像：`ghcr.io/nannb666/wb2api-panel:latest`（linux/amd64）
+
+### 1. 准备配置
+
+```bash
+mkdir -p auths data
+cp config.example.json config.json
+```
+
+`config.json` 必须是预先创建好的文件；不要依赖 Docker 自动创建，否则挂载点会变成目录导致启动失败。
+
+### 2. Docker Compose（推荐）
+
+仓库根目录的 [`docker-compose.yml`](docker-compose.yml) 已是完整模板：
+
+```bash
+docker compose up -d
+```
+
+最小示例模板：
+
+```yaml
+services:
+  wb2api:
+    image: ghcr.io/nannb666/wb2api-panel:latest
+    container_name: workbuddy2api
+    restart: unless-stopped
+    user: "${PUID:-10001}:${PGID:-10001}"
+    environment:
+      - TZ=Asia/Shanghai
+    ports:
+      - "7863:7863"
+    volumes:
+      - ./auths:/app/auths
+      - ./data:/app/data
+      - ./config.json:/app/config.json
+```
+
+若宿主机目录属主不是 10001，可用 `PUID=$(id -u) PGID=$(id -g) docker compose up -d`，或执行 `sudo chown -R 10001:10001 auths data`。
+
+### 3. docker run 示例
+
+```bash
+docker run -d \
+  --name workbuddy2api \
+  --restart unless-stopped \
+  --user "$(id -u):$(id -g)" \
+  -e TZ=Asia/Shanghai \
+  -p 7863:7863 \
+  -v "$(pwd)/auths:/app/auths" \
+  -v "$(pwd)/data:/app/data" \
+  -v "$(pwd)/config.json:/app/config.json" \
+  ghcr.io/nannb666/wb2api-panel:latest
+```
+
+启动后打开 `http://127.0.0.1:7863/panel/`。
 
 ---
 
@@ -75,7 +138,7 @@
 > | **模型目录预校验** | 请求的模型不在 `/v1/models` 名单里时直接返回 404 `model_not_found`（`invalid_request_error`、`param=model`），不再逐号去试上游 11102，也不把拼错的模型名写进账号级模型负缓存、显示在「模型锁池」里。 |
 > | **运维能力最终移除** | 本轮曾接线 budget / metrics / admin tasks / admin audit / alerting / watchdog，随后按要求整体删除前后端；余额趋势侧边栏、「版本与更新」卡片与 updater 一并移除。 |
 >
-> 镜像：`ghcr.io/nannb666/wb2api-panel:latest`（GitHub Actions 自动构建，多架构 amd64/arm64，公开可拉）。
+> 镜像：`ghcr.io/nannb666/wb2api-panel:latest`（GitHub Actions 自动构建，linux/amd64，公开可拉）；本仓库仅支持 Docker 部署。
 > `docker-compose.yml` 已直接引用该镜像——`git clone` 后 `docker compose up -d` 即可，本地不再构建。
 > 面板「配置 → 模型 ID 与跨域路由」可直接改上面两项，保存即生效，无需重启。
 >
