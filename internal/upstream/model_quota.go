@@ -153,6 +153,11 @@ func (c *Client) modelQuotaBatch(ctx context.Context, a *auth.Auth, ids []string
 			m.Percent = 100
 			m.RemainPercent = 0
 		}
+		// global 的 progress 接口会把本次查询的无配额模型也带回来（percent=0、
+		// reset_at 缺失、status=normal）。这些不是真实额度，不展示成「剩余 100%」。
+		if m.ResetAt == 0 && m.Percent == 0 && m.Status == "normal" {
+			continue
+		}
 		out = append(out, m)
 	}
 	return out, nil

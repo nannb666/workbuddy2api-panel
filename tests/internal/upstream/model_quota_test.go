@@ -86,7 +86,8 @@ func TestModelQuotasGlobalUsesConsoleCatalog(t *testing.T) {
 			]}}`), nil
 		case strings.HasSuffix(r.URL.Path, "/v2/chat/rate-limit/progress"):
 			return jsonResp(200, `{"code":0,"data":{"models":[
-				{"model":"deepseek-v4.1-flash","percent":83,"reset_at":1798864393,"shared_models":["enhance-1.0"],"status":"normal"}
+				{"model":"deepseek-v4.1-flash","percent":83,"reset_at":1798864393,"shared_models":["enhance-1.0"],"status":"normal"},
+				{"model":"max-model","percent":0,"reset_at":0,"status":"normal"}
 			]}}`), nil
 		default:
 			t.Fatalf("unexpected path: %s", r.URL.Path)
