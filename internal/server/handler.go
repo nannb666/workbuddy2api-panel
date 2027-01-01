@@ -991,7 +991,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		// 等直接解绑重分配（对齐 sub2api，跳过当前不可服务号节省时间）。
 		var uid string
 		var ok, preserved bool
-		if h.cfg.Pool.StrategyForRealm(realm) != pool.WeightedRandom {
+		// 同系列回退开启时不能按「原模型」的可用性给新会话预分配粘性号：
+		// 那会在主模型被限流时把新会话粘到低优先级 CN 号，之后粘性永远压过
+		// 账号优先级。此时只 Lookup 已有绑定，无绑定由同系列选号成功后再 BindIf。
+		if h.cfg.Pool.StrategyForRealm(realm) != pool.WeightedRandom || live.ModelFamilyFallback {
 			uid, ok, preserved = h.sessionRouter().LookupForModelState(sessKey, peek.Model)
 		} else {
 			uid, ok, preserved = h.sessionRouter().ResolveForModelState(sessKey, peek.Model)
