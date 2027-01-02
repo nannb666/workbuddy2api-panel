@@ -5015,6 +5015,7 @@ applyExpFold();
 
 /* ── 模型额度：号池「模型额度」按钮弹窗 + 侧边栏按账号页 ───────────── */
 let mqPageBusy = false;
+let mqLastData = null;
 let mqModalUid = '';
 let mqModalSeq = 0;
 
@@ -5069,6 +5070,64 @@ function mqTimeText(sec) {
   return n > 0 ? fmtLocalDateTime(n * 1000) : '—';
 }
 
+function mqModelNames(accounts) {
+  const names = new Set();
+  (accounts || []).forEach(a => (a.models || []).forEach(m => {
+    if (m && m.model) names.add(String(m.model));
+  }));
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
+function mqPopulateModelFilter(accounts) {
+  const sel = $('mqModelFilter');
+  if (!sel) return;
+  const current = sel.value;
+  const names = mqModelNames(accounts);
+  sel.innerHTML = '<option value="">全部模型</option>' + names.map(n =>
+    '<option value="' + esc(n) + '">' + esc(n) + '</option>').join('');
+  sel.value = names.includes(current) ? current : '';
+}
+function mqFilteredAccounts(accounts, modelFilter) {
+  const out = [];
+  (accounts || []).forEach(a => {
+    const all = Array.isArray(a.models) ? a.models : [];
+    if (modelFilter) {
+      const models = all.filter(m => m && m.model === modelFilter);
+      if (!models.length) return;
+      out.push({ ...a, models: models });
+    } else {
+      out.push({ ...a, models: all });
+    }
+  });
+  return out;
+}
+function mqRenderModelQuotas() {
+  const data = mqLastData;
+  if (!data) return;
+  const filter = ($('mqModelFilter') && $('mqModelFilter').value) || '';
+  const accounts = mqFilteredAccounts(data.accounts || [], filter);
+  const alerts = [];
+  accounts.forEach(a => (a.models || []).forEach(m => {
+    const remain = mqRemain(m);
+    if (remain <= 20) alerts.push({ account: a.nickname || a.uid, model: m.model, remain: remain });
+  }));
+  alerts.sort((x, y) => x.remain - y.remain);
+  $('mqAlerts').hidden = !alerts.length;
+  $('mqAlerts').innerHTML = alerts.length ? '<b>低额度告警</b>：' + alerts.map(x =>
+    '<span class="mq-alert-chip"><span class="' + quotaLevel(x.remain) + '">' + esc(x.account) + ' · ' + esc(x.model) +
+    ' 剩余 ' + x.remain + '%</span></span>').join('') : '';
+  accounts.sort((a, b) => {
+    const ka = a.error ? 1000 : (a.models && a.models.length ? Math.min(...a.models.map(mqRemain)) : 500);
+    const kb = b.error ? 1000 : (b.models && b.models.length ? Math.min(...b.models.map(mqRemain)) : 500);
+    return ka - kb;
+  });
+  $('mqCards').innerHTML = accounts.length ? accounts.map(mqAccountCardHtml).join('') :
+    '<div class="mq-empty">' + (filter ? '该模型当前没有账号配额数据' : '没有账号') + '</div>';
+  $('mqPageNote').textContent = accounts.length + ' 个账号' +
+    (filter ? ' · 筛选 ' + filter : '') +
+    (alerts.length ? ' · ' + alerts.length + ' 条低额度告警' : '') +
+    ' · 实时 ' + mqTimeText(data.checked_at);
+}
+
 async function loadModelQuotas() {
   if (mqPageBusy) return;
   mqPageBusy = true;
@@ -5077,25 +5136,11 @@ async function loadModelQuotas() {
   $('mqAlerts').hidden = true;
   try {
     const d = await api('model_quotas');
-    const accounts = d.accounts || [];
-    const alerts = [];
-    accounts.forEach(a => (a.models || []).forEach(m => {
-      const remain = mqRemain(m);
-      if (remain <= 20) alerts.push({ account: a.nickname || a.uid, model: m.model, remain: remain });
-    }));
-    alerts.sort((x, y) => x.remain - y.remain);
-    $('mqAlerts').hidden = !alerts.length;
-    $('mqAlerts').innerHTML = alerts.length ? '<b>低额度告警</b>：' + alerts.map(x =>
-      '<span class="mq-alert-chip"><span class="' + quotaLevel(x.remain) + '">' + esc(x.account) + ' · ' + esc(x.model) +
-      ' 剩余 ' + x.remain + '%</span></span>').join('') : '';
-    accounts.sort((a, b) => {
-      const ka = a.error ? 1000 : (a.models && a.models.length ? Math.min(...a.models.map(mqRemain)) : 500);
-      const kb = b.error ? 1000 : (b.models && b.models.length ? Math.min(...b.models.map(mqRemain)) : 500);
-      return ka - kb;
-    });
-    $('mqCards').innerHTML = accounts.length ? accounts.map(mqAccountCardHtml).join('') : '<div class="mq-empty">没有账号</div>';
-    $('mqPageNote').textContent = accounts.length + ' 个账号 · ' + (alerts.length ? alerts.length + ' 条低额度告警 · ' : '') + '实时 ' + mqTimeText(d.checked_at);
+    mqLastData = d;
+    mqPopulateModelFilter(d.accounts || []);
+    mqRenderModelQuotas();
   } catch (e) {
+    mqLastData = null;
     $('mqPageNote').textContent = '查询失败：' + mqErrText(e.message);
     $('mqCards').innerHTML = '<div class="mq-empty">查询失败：' + esc(mqErrText(e.message)) + '</div>';
   } finally {
@@ -5135,6 +5180,7 @@ function closeModelQuotaModal() {
 }
 
 if ($('btnMqRefresh')) $('btnMqRefresh').onclick = () => loadModelQuotas();
+if ($('mqModelFilter')) $('mqModelFilter').onchange = () => { if (mqLastData) mqRenderModelQuotas(); };
 if ($('btnMqReload')) $('btnMqReload').onclick = () => { if (mqModalUid) openModelQuotaModal(mqModalUid); };
 if ($('btnMqClose')) $('btnMqClose').onclick = closeModelQuotaModal;
 if ($('mqVeil')) $('mqVeil').addEventListener('click', ev => { if (ev.target === $('mqVeil')) closeModelQuotaModal(); });

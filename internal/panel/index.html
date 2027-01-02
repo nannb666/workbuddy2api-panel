@@ -719,6 +719,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 #pxEditVeil .modal { max-width: 620px; }
 
 /* ── 模型额度（按账号）────────────────────────────────────────────── */
+.mq-filter { max-width: 220px; }
 .mq-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; padding: 14px 18px 18px; }
 .mq-card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
 .mq-card.mq-warn { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
@@ -749,6 +750,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 .quota-remain.warn { color: var(--warn); }
 .quota-remain.bad { color: var(--bad); }
 @media (max-width: 760px) {
+  #view-modelquotas .box > header { flex-wrap: wrap; }
+  #view-modelquotas .box > header #mqModelFilter { flex: 1 1 140px; max-width: none; min-width: 0; }
   .mq-cards { grid-template-columns: 1fr; padding: 10px; }
   .mq-alerts { margin: 8px 10px 0; }
 }
@@ -1267,6 +1270,9 @@ socks5://user:pass@host:port"></textarea></label>
         <header>
           <h3>模型额度 <span class="hint">每个账号 × 模型 24 小时滚动配额 · 每次打开实时查询（不缓存）</span></h3>
           <span class="grow"></span>
+          <select id="mqModelFilter" class="xs mq-filter" aria-label="按模型筛选">
+            <option value="">全部模型</option>
+          </select>
           <span class="note" id="mqPageNote">—</span>
           <button class="xs" id="btnMqRefresh">刷新</button>
         </header>
