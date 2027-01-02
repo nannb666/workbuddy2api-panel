@@ -5123,7 +5123,6 @@ function mqRenderModelQuotas() {
   $('mqCards').innerHTML = accounts.length ? accounts.map(mqAccountCardHtml).join('') :
     '<div class="mq-empty">' + (filter ? '该模型当前没有账号配额数据' : '没有账号') + '</div>';
   $('mqPageNote').textContent = accounts.length + ' 个账号' +
-    (filter ? ' · 筛选 ' + filter : '') +
     (alerts.length ? ' · ' + alerts.length + ' 条低额度告警' : '') +
     ' · 实时 ' + mqTimeText(data.checked_at);
 }
