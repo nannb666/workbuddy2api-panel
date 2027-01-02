@@ -388,6 +388,18 @@ func (p *Panel) importOne(e importEntry) error {
 		} else if claimed {
 			log.Printf("panel: import global trial uid=%s 已领", a.UID)
 		}
+		if !a.IsEnterprise() {
+			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+				if upstream.IsAlreadyCheckin(err) {
+					p.cfg.Pool.NoteCheckinDone(a.UID)
+				} else {
+					log.Printf("panel: import global checkin uid=%s: %v", a.UID, err)
+				}
+			} else {
+				p.cfg.Pool.NoteCheckinDone(a.UID)
+				log.Printf("panel: import global checkin uid=%s: 签到成功", a.UID)
+			}
+		}
 	} else {
 		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
 			log.Printf("panel: import checkin uid=%s: %v", a.UID, err)

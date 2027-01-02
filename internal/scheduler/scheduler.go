@@ -542,12 +542,6 @@ func (s *Scheduler) runCheckin(report func(CheckinProgress)) {
 			emit(item)
 			continue
 		}
-		// D4 门控：realm=global 账号无签到体系，直接跳过（不发起任何上游调用，避免风控）。
-		if a.IsGlobal() {
-			item.Status, item.Message = "skip", "国际版无签到，跳过"
-			emit(item)
-			continue
-		}
 		// 本地已标记今日签到（lastCheckinDay 持久化，跨零点自然过期）→ 直接跳过，
 		// 连上游 daily-checkin 都不请求。面板「已签」与定时任务共用这一标记；
 		// 余额由独立的后台余额刷新（每 5m）负责，不需要在这里重复打一次云。

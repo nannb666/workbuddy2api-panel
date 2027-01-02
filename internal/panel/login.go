@@ -24,6 +24,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/deviceid"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/loginsite"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // loginSite 按 realm 返回官方登录站点（CN=workbuddy，global=workbuddy-ai）。
@@ -301,6 +302,20 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 			log.Printf("panel: global trial uid=%s: %v", acct.UID, err)
 		} else if claimed {
 			log.Printf("panel: global trial uid=%s 已领", acct.UID)
+		}
+		// 国际版同样支持每日签到（DailyCheckin 已按 global 路径适配），登录后顺带签一次。
+		if !a.IsEnterprise() {
+			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+				if upstream.IsAlreadyCheckin(err) {
+					p.cfg.Pool.NoteCheckinDone(acct.UID)
+				} else {
+					checkinMsg = joinMsg(checkinMsg, "签到失败: "+err.Error())
+					log.Printf("panel: global checkin uid=%s: %v", acct.UID, err)
+				}
+			} else {
+				p.cfg.Pool.NoteCheckinDone(acct.UID)
+				log.Printf("panel: global checkin uid=%s: 签到成功", acct.UID)
+			}
 		}
 	} else if !a.IsEnterprise() {
 		// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号

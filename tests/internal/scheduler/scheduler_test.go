@@ -705,3 +705,33 @@ func TestPausedVsDisabledTaskParticipation(t *testing.T) {
 		t.Errorf("checkin calls=%d want 2（正常 + 暂停参与；禁用跳过）", got)
 	}
 }
+
+// TestRunCheckinIncludesGlobalAccount 国际版账号也支持每日签到，定时签到不能跳过。
+func TestRunCheckinIncludesGlobalAccount(t *testing.T) {
+	f := &fakeUpstream{resourceRemain: 500}
+	srv := f.server()
+	defer srv.Close()
+
+	p := pool.New("")
+	a := &auth.Auth{UID: "g1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999, Domain: "www.workbuddy.ai"}
+	p.Add(a)
+
+	up := &upstream.Client{
+		HTTP:              srv.Client(),
+		GlobalEnabled:     true,
+		ChatBaseGlobal:    srv.URL,
+		BillingBaseGlobal: srv.URL,
+	}
+	s := New(Config{Pool: p, Upstream: up, CheckinHours: []int{9, 21}})
+	s.RunCheckinNow()
+	if f.checkinCalls.Load() != 1 {
+		t.Fatalf("global checkin calls=%d want 1", f.checkinCalls.Load())
+	}
+	st, ok := p.Status("g1")
+	if !ok || !st.CheckinDone {
+		t.Fatalf("global account should be marked checkin_done: %+v", st)
+	}
+	if st.Credits != 500 {
+		t.Fatalf("global credits=%d want 500", st.Credits)
+	}
+}
